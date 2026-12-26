@@ -1,6 +1,9 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/source-serif-4';
 
+/* Keep static artwork out of Vite's CSS dependencies when icons change. */
+@source not '../../public/secret/s3/calendar/art';
+
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 @theme inline {

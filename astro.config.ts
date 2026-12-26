@@ -1,4 +1,5 @@
 import { defineConfig } from 'astro/config'
+import { devSecretPages } from './dev/secret-pages'
 
 import mdx from '@astrojs/mdx'
 import react from '@astrojs/react'
@@ -22,6 +23,7 @@ export default defineConfig({
   site: 'https://hyuncat.com',
   // Static output - API routes are handled by Cloudflare Pages Functions in /functions folder
   integrations: [
+    devSecretPages,
     expressiveCode({
       themes: ['github-light', 'github-dark'],
       plugins: [pluginCollapsibleSections(), pluginLineNumbers()],
@@ -73,6 +75,12 @@ export default defineConfig({
     icon(),
   ],
   vite: {
+    server: {
+      fs: {
+        // Keep local Pages secrets private alongside Vite's default exclusions.
+        deny: ['.dev.vars', '.env', '.env.*', '*.{crt,pem}', '**/.git/**'],
+      },
+    },
     // Type assertion needed due to Vite plugin type incompatibility between Astro and @tailwindcss/vite
     // This is the recommended approach per Astro documentation for Vite plugins
     plugins: [tailwindcss() as any],

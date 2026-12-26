@@ -75,7 +75,7 @@ export async function verifyToken(
 
     const [expStr, boundPath] = new TextDecoder().decode(payloadBytes).split('|')
     const exp = Number(expStr)
-    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false
+    if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return false
     // Grant the bound page AND its nested assets (e.g. /secret/aurora plus
     // /secret/aurora/img.png), but nothing belonging to another secret.
     const reqPath = normalizePath(path)

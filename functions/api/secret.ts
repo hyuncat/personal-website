@@ -14,7 +14,7 @@ interface Env {
 }
 
 // How long an access cookie stays valid after a correct code (seconds).
-const ACCESS_TTL = 30 * 60
+const ACCESS_TTL = 24 * 60 * 60
 
 async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input)
@@ -24,8 +24,21 @@ async function sha256Hex(input: string): Promise<string> {
     .join('')
 }
 
-export const onRequestPost = async ({ request, env }: { request: Request; env: Env }) => {
-  const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
+type Context = { request: Request; env: Env }
+
+export const onRequestPost = (context: Context) => checkCode(context, 'entry')
+
+// The gift endpoint lives under /secret/s3/calendar/ so the existing
+// middleware requires calendar access before it will check the final answer.
+export async function checkCode(
+  { request, env }: Context,
+  stage: 'entry' | 'gift',
+) {
+  const json = (
+    body: unknown,
+    status = 200,
+    extraHeaders: Record<string, string> = {},
+  ) =>
     new Response(JSON.stringify(body), {
       status,
       headers: { 'Content-Type': 'application/json', ...extraHeaders },
@@ -38,7 +51,9 @@ export const onRequestPost = async ({ request, env }: { request: Request; env: E
     }
 
     if (!env.SECRET_SALT || !env.SECRET_ROUTES) {
-      console.error('Secrets not configured: missing SECRET_SALT or SECRET_ROUTES')
+      console.error(
+        'Secrets not configured: missing SECRET_SALT or SECRET_ROUTES',
+      )
       return json({ error: 'Secrets are not configured.' }, 500)
     }
 
@@ -50,18 +65,19 @@ export const onRequestPost = async ({ request, env }: { request: Request; env: E
       return json({ error: 'Secrets are misconfigured.' }, 500)
     }
 
-    // Case-insensitive + trimmed, matching the "Codes are case-insensitive" hint.
     const normalized = code.trim().toLowerCase()
     const hash = await sha256Hex(`${env.SECRET_SALT}|${normalized}`)
     const dest = routes[hash]
 
-    if (!dest || typeof dest !== 'string' || !dest.startsWith('/')) {
+    if (
+      typeof dest !== 'string' ||
+      !dest.startsWith('/secret/') ||
+      (dest.replace(/\/+$/, '') === '/secret/s3') !== (stage === 'gift')
+    ) {
       return json({ error: 'Wrong!' }, 401)
     }
 
-    // Grant a short, path-bound access cookie so the /secret/* middleware lets
-    // this visitor reach exactly this page. Scoped to /secret/ so it's only ever
-    // sent to the gated routes.
+    // The token grants access only to this page and its nested assets.
     const token = await signToken(dest, ACCESS_TTL, env.SECRET_SALT)
     const cookie = `${SECRET_COOKIE}=${token}; Path=/secret/; Max-Age=${ACCESS_TTL}; HttpOnly; Secure; SameSite=Lax`
 

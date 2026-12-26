@@ -1,0 +1,76 @@
+---
+import { Icon } from 'astro-icon/components'
+---
+
+<template id="wanderers-board">
+  <div class="sheet">
+    <p class="tag">Itinerary?</p>
+    <ul id="wanderer-clues"></ul>
+  </div>
+  <div class="walk">
+    <div class="room-tools">
+      <output id="steps" aria-label="Squares visited"></output>
+      <button class="quiet" id="undoWalk" aria-label="Undo" title="Undo">
+        <Icon name="lucide:undo-2" size={19} aria-hidden="true" />
+      </button>
+      <button class="quiet" id="restartWalk" aria-label="Reset" title="Reset">
+        <Icon name="lucide:rotate-ccw" size={19} aria-hidden="true" />
+      </button>
+    </div>
+    <div
+      id="city"
+      role="group"
+      aria-label="Walking route"
+      aria-describedby="walk-keys"
+    >
+    </div>
+    <div id="walk-keys" class="key-help sub center">
+      Use the arrow keys to move and Space or Enter to choose a square.
+    </div>
+    <div class="walk-route">
+      <label class="path-switch" title="Show or hide the path on the grid">
+        Path
+        <input
+          id="show-path"
+          type="checkbox"
+          role="switch"
+          aria-controls="city"
+        />
+      </label>
+      <div id="trail"></div>
+      <button id="check">Check</button>
+      <button
+        id="walk-butterfly"
+        aria-haspopup="dialog"
+        aria-controls="walk-question"
+        aria-label="How was it?"
+        title="How was it?"
+        hidden></button>
+    </div>
+    <p id="walk-status" role="status"></p>
+  </div>
+  <dialog id="walk-question" aria-labelledby="walk-title">
+    <div class="walk-card">
+      <button id="close-walk" aria-label="Close" title="Close">
+        <Icon name="lucide:x" size={20} aria-hidden="true" />
+      </button>
+      <h2 id="walk-title">How was it?</h2>
+      <form id="actions">
+        <div class="row">
+          <input
+            id="walk-answer"
+            aria-label="Answer"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            autofocus
+            required
+          />
+          <button type="submit">Submit</button>
+        </div>
+        <p id="walk-message" role="status"></p>
+      </form>
+      <output id="walk-solved" hidden></output>
+    </div>
+  </dialog>
+</template>
