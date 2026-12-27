@@ -26,7 +26,8 @@ import {
   roomStart,
   step,
 } from '../public/secret/s3/calendar/puzzles/workday-games.js'
-import { clean, fields } from '../public/secret/s3/calendar/ui.js'
+import { clean } from '../public/secret/s3/calendar/ui.js'
+import { simulateNotifications } from '../public/secret/s3/calendar/puzzles/workday-notifications.js'
 import { connectCaptions } from '../public/secret/s3/calendar/puzzles/workday-captions.js'
 
 const day = [
@@ -48,11 +49,17 @@ test('the preview completes every meeting but leaves the final puzzle playable',
   assert.equal(puzzle.work.match(/class="day-guest"/g).length, meetings.length)
   assert.equal(preview.done, undefined)
   assert.equal(preview.guess, undefined)
-  const password = puzzle.answerField(fields(preview).box)
-  assert.match(password, /<label for="workday-password">Password:<\/label>/)
-  assert.match(password, /id="workday-password"/)
-  assert.match(password, /value="" placeholder=""/)
-  assert.doesNotMatch(password, /·|maxlength|size=/)
+  const dialog = puzzle.work.match(
+    /<dialog id="logout-dialog".*?<\/dialog>/s,
+  )[0]
+  assert.match(dialog, /<time datetime="17:00">5:00 PM<\/time>/)
+  assert.match(dialog, /Time to log out.*How were your meetings today\?/s)
+  assert.match(dialog, /aria-label="Back to meetings"/)
+  assert.match(dialog, /<label for="workday-password">Password<\/label>/)
+  assert.match(dialog, /id="workday-password" type="password"/)
+  assert.match(dialog, /type="submit" aria-label="Log out">\s*<svg/)
+  assert.doesNotMatch(dialog, /·|maxlength|size=|value=/)
+  assert.ok(!dialog.includes(memories[5].answer))
 
   preview.schedule[0] = null
   delete preview.meetingLog.chess
@@ -66,7 +73,7 @@ test('solved appointments contain the full clues without a separate answer list'
   assert.ok(puzzle.verify())
   assert.deepEqual(progress.schedule, day)
   assert.doesNotMatch(puzzle.work, /HORSESHOE|meeting.log/i)
-  assert.equal(puzzle.controls, '')
+  assert.match(puzzle.work, /<aside.*id="workday-logout".*Log out.*<\/aside>/s)
   const times = [...puzzle.work.matchAll(/class="day-time">([^<]+)/g)]
   assert.deepEqual(
     times.map((m) => m[1]),
@@ -81,14 +88,29 @@ test('solved appointments contain the full clues without a separate answer list'
   assert.match(puzzle.work, /✓ ROAR TO PIG/)
 })
 
+test('every solved appointment keeps its original calendar title and caption', () => {
+  const captions = (progress) =>
+    [
+      ...board(progress).work.matchAll(
+        /class="day-title">([^<]+)<\/span>\s*<span class="day-detail[^"]*">([^<]+)/g,
+      ),
+    ].map(([, title, detail]) => [title, detail])
+  const original = captions({})
+  assert.equal(original.length, 7)
+  assert.deepEqual(original[3], ['Private sync', 'Do not disturb'])
+  assert.deepEqual(captions(solvedMeetings()), original)
+  assert.deepEqual(captions({ done: true }), original)
+})
+
 test('profiles stay anonymous, each call uses the chosen photo and no hints are shown', () => {
   const puzzle = board({})
   const { work } = puzzle
   const tray = work.match(/<aside.*?<\/aside>/s)[0]
   assert.match(
     tray,
-    /<\/div>\s*<div class="day-tip"[^>]*>Drag a guest to a meeting or choose one during the call\.<\/div>\s*<\/aside>/,
+    /<div class="day-tip"[^>]*>Drag a guest to a meeting\.<\/div>/,
   )
+  assert.match(tray, /id="workday-logout"[^>]* hidden>Log out<\/button>/)
   assert.doesNotMatch(tray, /Erika|Winston|Andrew|Kevin|“/i)
   assert.doesNotMatch(work, /\b(?:rod|jetski|toilet|kevin|cash)\b|day-guest/i)
   assert.match(work, /Check-in with Erika/)
@@ -101,8 +123,7 @@ test('profiles stay anonymous, each call uses the chosen photo and no hints are 
   )
   assert.match(work, /Venmo/)
   assert.equal(puzzle.hints, undefined)
-  assert.equal(puzzle.submitLabel, 'Log out')
-  assert.doesNotMatch(puzzle.controls, /check/i)
+  assert.doesNotMatch(work, /Check my work/)
   assert.match(work, /id="call-send">Send/)
   assert.doesNotMatch(work, />Finish</)
   const self = '/secret/s3/calendar/art/workday/jeff.png'
@@ -140,64 +161,295 @@ test('the call picker shows the same portraits and locked guests as the calendar
   assert.match(viewer, /id="guest-profile" hidden/)
   assert.match(viewer, /aria-label="Back to guests"/)
   assert.match(viewer, /id="guest-confirm">Confirm guest<\/button>/)
+  assert.match(viewer, /id="guest-remove" hidden>Remove guest<\/button>/)
 })
 
-test('each typo in Winston’s draft has one unique cut and the cuts spell the answer', () => {
+test('Winston shares the incident and keeps his follow-up out of the initial call', () => {
   const html = call(1)
-  assert.equal(meetings[1].clue, undefined)
-  assert.doesNotMatch(
-    html,
-    /species|chess|nerd|moves|initials|highlights|<input/i,
+  const meeting = meetings[1]
+  assert.equal(meeting.detail, 'Deep dive into last quarter’s notification bug')
+  assert.equal(
+    meeting.clue,
+    'Last quarter, our onboarding system would sometimes send new hires welcome emails from the wrong buddy. Can you find out what caused the bug?',
   )
-  const words = [...html.matchAll(/class="typo">(\w+)<\/button>/g)].map(
-    ([, word]) => word,
+  assert.ok(html.includes(meeting.clue))
+  assert.ok(
+    html.includes(
+      "Last quarter, one batch of welcome emails were sent to John, Berj, and Mina. John and Berj were accidentally sent emails from the wrong buddy. Mina's was correct.",
+    ),
   )
-  const fixes = 'coffee hall every sit starts clock leave upside binding'.split(
-    ' ',
+  assert.match(html, /Employee notifications · Design doc/)
+  assert.equal(
+    meeting.followUp,
+    'Yeah, that was it. Which function caused the issue?',
   )
-  assert.equal(words.length, fixes.length)
-  assert.equal(words.map((word) => word[0]).join(''), 'chessclub')
-  const cuts = words.map((word, i) => {
-    const matches = [...word].filter(
-      (_, j) => word.slice(0, j) + word.slice(j + 1) === fixes[i],
+  assert.ok(!html.includes(meeting.followUp))
+  assert.equal(meeting.answer, 'MAP EMAILS')
+  assert.equal(meeting.placeholder, 'Function name')
+  assert.equal(checkReply(meeting, 'chess', 'mapEmails()', false), '')
+  assert.equal(checkReply(meeting, 'chess', 'map emails'), '')
+  assert.equal(checkReply(meeting, 'chess', 'mail merge'), meeting.wrongReply)
+  assert.match(html, /data-view="code"/)
+  assert.match(html, /each service’s simulated delay/)
+  assert.match(html, /simulated Team Lookup delay/)
+  assert.doesNotMatch(html, /<th[^>]*>Simulated delay|Name lookup|Buddy lookup/)
+  const choices = html.match(/data-setting="users"[^>]*>(.*?)<\/select>/s)[1]
+  assert.deepEqual(
+    [...choices.matchAll(/<option value="(\d+)">([^<]+)<\/option>/g)].map(
+      ([, value, label]) => [Number(value), label],
+    ),
+    [
+      [10, 'Cached'],
+      [40, '40 ms'],
+      [80, '80 ms'],
+      [120, '120 ms'],
+      [160, '160 ms'],
+    ],
+  )
+  assert.match(html, /data-play="run"/)
+  assert.match(html, /data-view="inbox"/)
+  assert.equal(html.match(/data-setting="enabled"/g).length, 3)
+  assert.equal(html.match(/data-setting="teams"/g).length, 3)
+  assert.equal(html.match(/data-setting="users"/g).length, 3)
+  assert.doesNotMatch(html, /contenteditable|memoDraft|NERD MOVES/i)
+})
+
+test('Jeff can answer before reproducing INC-241 and gets the first-phase replies', () => {
+  const meeting = meetings[1]
+  assert.equal(
+    meeting.beforeReproduction.solvedReply,
+    "Wow, you're quick. Yep that's it.",
+  )
+  for (const id of day) {
+    assert.equal(
+      checkReply(meeting, id, 'mail merge', false),
+      'Nice guess buddy. Did you even try simulating it?',
     )
-    assert.equal(matches.length, 1, word)
-    return matches[0]
-  })
-  assert.equal(clean(cuts.join('')), clean(meetings[1].answer))
-  assert.equal(meetings[1].answer, 'NERD MOVES')
-})
-
-test('a completed onboarding call stays solved after the glossary change', () => {
-  const progress = {
-    schedule: [...day],
-    meetingLog: { chess: 'TEAMMATES' },
+    assert.equal(
+      checkReply(meeting, id, 'mapEmails', false),
+      id === 'chess' ? '' : "I can't tell if that's right...",
+    )
   }
-  assert.match(board(progress).work, /✓ NERD MOVES/)
 })
 
-test('until a guest joins, Jeff is alone and every message echoes', () => {
-  for (const meeting of meetings) {
+test('the simulator links to the correct assignments and keeps review comments outside the spec text', () => {
+  const html = call(1)
+  assert.match(html, /popovertarget="buddy-assignments">See buddy assignments/)
+  const chart = html.match(/<aside id="buddy-assignments".*?<\/aside>/s)[0]
+  for (const [id, hire, buddy] of [
+    [41, 'John', 'Winston'],
+    [42, 'Mina', 'Rodwitt'],
+    [43, 'Berj', 'Kevin'],
+  ]) {
+    assert.ok(
+      chart.includes(`<td>#${id}</td><td>${hire}</td><td>${buddy}</td>`),
+    )
+    assert.ok(html.includes(`aria-label="Include ${hire} in test"`))
+  }
+  const comments = html.match(/<aside id="spec-comments".*?<\/aside>/s)[0]
+  assert.match(comments, /popover.*Document comments.*Erika.*Winston/s)
+  assert.doesNotMatch(
+    html.replace(comments, ''),
+    /clear the cache|delivery receipts/,
+  )
+  for (const i of [0, 1]) {
+    assert.ok(
+      html.includes(`data-comment="${i}" popovertarget="spec-comments"`),
+    )
+    assert.ok(comments.includes(`data-passage="${i}"`))
+  }
+})
+
+const delivered = (run) =>
+  run.events
+    .filter((event) => event.service === 'relay')
+    .map((event) => event.input)
+const swapped = { batchSize: 3, teams: [160, 80, 10] }
+
+test('the default two batches deliver all three correct welcome emails', () => {
+  const run = simulateNotifications()
+  assert.equal(run.batches, 2)
+  assert.deepEqual(run.batchNumbers, { 41: 1, 42: 1, 43: 2 })
+  assert.equal(run.reproduced, false)
+  assert.deepEqual(delivered(run), [
+    'John → Winston',
+    'Mina → Rodwitt',
+    'Berj → Kevin',
+  ])
+  assert.deepEqual(
+    run.events.map((event) => event.at),
+    run.events.map((event) => event.at).sort((a, b) => a - b),
+  )
+  assert.deepEqual(
+    run.events
+      .filter((event) => event.service === 'scheduler')
+      .map((event) => event.input),
+    ['#41, #42', '#43'],
+  )
+  assert.deepEqual(
+    simulateNotifications({ window: 500, teams: [-1, '80'], enabled: [0] }),
+    run,
+  )
+})
+
+test('the incident depends on the two reply orders, not a prescribed set of delays', () => {
+  const run = simulateNotifications(swapped)
+  const forService = (service) =>
+    run.events.filter((e) => e.service === service).map((e) => e.input)
+  assert.equal(run.batches, 1)
+  assert.deepEqual(forService('users'), ['#41', '#42', '#43'])
+  assert.deepEqual(forService('teams'), ['#43', '#42', '#41'])
+  assert.deepEqual(forService('merge'), ['#41 + #43', '#42 + #42', '#43 + #41'])
+  assert.deepEqual(delivered(run), [
+    'John → Kevin',
+    'Mina → Rodwitt',
+    'Berj → Winston',
+  ])
+  assert.ok(run.reproduced)
+  assert.ok(
+    simulateNotifications({ batchSize: 3, users: [120, 80, 40] }).reproduced,
+  )
+  assert.deepEqual(
+    simulateNotifications(JSON.parse(JSON.stringify(run.config))),
+    run,
+  )
+  const winston = run.events.find((e) => e.assignment?.buddy === 'Winston')
+  assert.match(winston.assignment.note, /chess tables/)
+  assert.equal(winston.user.name, 'Berj')
+})
+
+test('a different mismatch, separate batches or skipping Mina cannot reproduce the ticket', () => {
+  for (const scenario of [
+    { ...swapped, batchSize: 2 },
+    { ...swapped, batchSize: 1 },
+    { ...swapped, enabled: [true, false, true] },
+    { ...swapped, teams: [160, 10, 80] },
+    { ...swapped, teams: [160, 160, 160] },
+    { ...swapped, users: swapped.teams },
+    { ...swapped, enabled: [false, false, false] },
+  ])
+    assert.equal(simulateNotifications(scenario).reproduced, false)
+  const isolated = simulateNotifications({ ...swapped, batchSize: 1 })
+  assert.equal(isolated.batches, 3)
+  assert.deepEqual(isolated.batchNumbers, { 41: 1, 42: 2, 43: 3 })
+  assert.deepEqual(
+    simulateNotifications({ batchSize: 1, enabled: [false, true, true] })
+      .batchNumbers,
+    { 42: 1, 43: 2 },
+  )
+  assert.ok(
+    isolated.events
+      .filter((e) => e.assignment)
+      .every((e) => e.user.id === e.assignment.id),
+  )
+})
+
+test('simulated delays set reply times and old test runs keep their reply order', () => {
+  const run = simulateNotifications(swapped)
+  assert.deepEqual(
+    run.events.filter((e) => e.service === 'teams').map((e) => [e.input, e.at]),
+    [
+      ['#43', 10],
+      ['#42', 80],
+      ['#41', 160],
+    ],
+  )
+  const saved = simulateNotifications({
+    window: 100,
+    users: [10, 80, 120],
+    teams: [160, 80, 10],
+  })
+  assert.deepEqual(saved, run)
+  const presets = simulateNotifications({
+    batchSize: 3,
+    users: [0, 50, 100],
+    teams: [100, 50, 0],
+  })
+  assert.deepEqual(delivered(presets), delivered(run))
+  assert.ok(presets.reproduced)
+})
+
+test('completed onboarding calls migrate to the function name', () => {
+  for (const chess of ['TEAMMATES', 'NERD MOVES', 'MAIL MERGE']) {
+    const progress = { schedule: [...day], meetingLog: { chess } }
+    assert.match(board(progress).work, /✓ MAP EMAILS/)
+  }
+})
+
+test('only assigned meetings can start, and opened or solved meetings can be rejoined', () => {
+  const actions = (saved) =>
+    [...board(saved).work.matchAll(/class="start-call"[^>]*>([^<]*)</g)].map(
+      ([, action]) => action,
+    )
+  assert.deepEqual(actions({}), Array(7).fill(''))
+  assert.deepEqual(actions({ schedule: [...day] }), Array(7).fill('Start'))
+  const saved = { schedule: [...day], openedMeetings: [true, false, true] }
+  board(saved).assign('lion', null)
+  board(saved).assign('chess', null)
+  assert.deepEqual(actions(saved), [
+    'Rejoin',
+    '',
+    'Rejoin',
+    'Start',
+    'Start',
+    'Start',
+    'Start',
+  ])
+  assert.deepEqual(actions(solvedMeetings()), Array(7).fill('Rejoin'))
+  assert.deepEqual(
+    actions({ done: true, openedMeetings: Array(7).fill(false) }),
+    Array(7).fill('Rejoin'),
+  )
+})
+
+test('rejoining alone keeps the shared screen and every message echoes', () => {
+  const { work } = board({})
+  assert.match(work, /You’re the only one here\./)
+  assert.match(work, /id="call-echo" role="status"/)
+  for (const [i, meeting] of meetings.entries()) {
     const html = renderCall(meeting, null)
     assert.deepEqual(html.match(/<figcaption>.*?<\/figcaption>/g), [
       '<figcaption>Jeff (You)</figcaption>',
     ])
-    assert.match(html, /You’re the only one here\./)
-    assert.match(html, /class="chat-reply" role="status"/)
-    assert.doesNotMatch(
-      html,
-      /shared-screen|live-captions|chat-sender|chat-followup/,
-    )
-    if (meeting.clue) assert.ok(!html.includes(meeting.clue))
+    assert.equal(html.includes('class="shared-screen"'), i !== 0 && i !== 4)
+    assert.doesNotMatch(html, /live-captions|You’re viewing/)
+    if (html.includes('chat-sender'))
+      assert.match(html, /class="call-chat"[^>]+ hidden>/)
     for (const reply of [meeting.answer, 'hello', 'foul aroma']) {
       assert.equal(checkReply(meeting, null, reply), 'Your message echoes...')
     }
   }
 })
 
+test('removing and replacing guests preserves each meeting’s saved work', () => {
+  const work = {
+    erikaFollowupSeen: true,
+    memoCuts: [0, null],
+    drafts: { accessLines: '12', oink: 'RO' },
+    doorMoves: '1258',
+    rehearsal: ['7', '18'],
+    starMoves: 'dr',
+  }
+  const saved = { schedule: [...day], ...structuredClone(work) }
+  const { assign } = board(saved)
+  for (const id of day) assert.equal(assign(id, null), true)
+  const restored = JSON.parse(JSON.stringify(saved))
+  const resumed = board(restored)
+  assert.equal(resumed.work.match(/>Rejoin<\/button>/g).length, 7)
+  for (const i of meetings.keys()) {
+    assert.equal(resumed.assign(day[(i + 1) % day.length], i), true)
+  }
+  assert.deepEqual(restored, {
+    ...work,
+    openedMeetings: Array(7).fill(true),
+    schedule: [...day.slice(1), day[0]],
+    meetingLog: {},
+  })
+})
+
 test('Jetski asks Jeff to review tool access when a guest joins', () => {
   const empty = board({}).work
-  assert.equal(empty.match(/class="start-call"[^>]*dialog"\s*>/g).length, 7)
+  assert.equal(empty.match(/class="start-call"[^>]*dialog" hidden>/g).length, 7)
   const html = call(2)
   assert.equal(meetings[2].title, '1-on-1 code review')
   assert.match(empty, /1-on-1 code review[\s\S]*A bug in your first CL/)
@@ -237,25 +489,53 @@ test('Jetski asks Jeff to review tool access when a guest joins', () => {
   assert.equal(puzzle.verify(), false)
 })
 
-test('a correct reply must be sent to the right guest in that call', () => {
+test('each meeting distinguishes a wrong answer, a wrong guest and a successful reply', () => {
+  const replies = {
+    lion: ['No... tha... not it', 'Huh... whe...that?', 'Yes! Tha... it!'],
+    chess: [
+      "That doesn't seem right.",
+      "I couldn't tell you if that's right.",
+      'Nice work Jeff.',
+    ],
+    lightning: ["That doesn't make sense.", "I don't understand.", 'Great.'],
+    rainbow: [
+      "Hmm.. I wouldn't say that.",
+      "I can't tell if that's right...",
+      "I'll give you your privacy.",
+    ],
+    oink: ['Uh huh.', 'Why should I care?', 'Oink oink'],
+    grin: [
+      "That doesn't sound right.",
+      "You sure you aren't scamming me?",
+      'Thanks so much Jeff. Hope we get to play together again sometime!',
+    ],
+    lollipop: ['Umm...', 'Umm...', "Yeah that's right."],
+  }
   for (const meeting of meetings) {
-    assert.equal(
-      checkReply(meeting, meeting.guest, meeting.answer.toLowerCase()),
-      '',
-    )
+    const [wrong, mismatch, success] = replies[meeting.guest]
+    assert.equal(meeting.solvedReply, success)
+    assert.equal(Boolean(meeting.leaveOnSolve), meeting.guest === 'rainbow')
     for (const id of day) {
-      if (id === meeting.guest) continue
+      assert.equal(checkReply(meeting, id, 'no'), wrong)
       assert.equal(
-        checkReply(meeting, id, meeting.answer),
-        "What? That's out of my scope.",
+        checkReply(meeting, id, meeting.answer.toLowerCase()),
+        id === meeting.guest ? '' : mismatch,
       )
+    }
+  }
+})
+
+test('the ledger and logic sheet must be solved before either answer is graded', () => {
+  for (const [meeting, early] of [
+    [meetings[5], "What does that have to do with settling Jon's balance?"],
+    [meetings[6], 'Come on, just give it a try'],
+  ]) {
+    for (const reply of ['no', meeting.answer]) {
+      for (const id of day)
+        assert.equal(checkReply(meeting, id, reply, false), early)
       assert.equal(
-        checkReply(meeting, id, 'no'),
-        checkReply(meeting, meeting.guest, 'no'),
-      )
-      assert.equal(
-        checkReply(meeting, id, 'no'),
-        meeting.wrongReply ?? 'That doesn’t fit. Check your answer.',
+        checkReply(meeting, null, reply, false),
+        'Your message echoes...',
       )
     }
   }
@@ -469,6 +749,8 @@ test('Jeff’s balances track every entry, but only Jon’s full anagram settles
 
 test('Private sync starts with the guest’s request and a numbered rainbow lock', () => {
   const html = call(3)
+  assert.match(html, /You’re sharing your screen/)
+  assert.match(renderCall(meetings[3], null), /You’re sharing your screen/)
   assert.match(
     html,
     /class="call-chat".*Guest.*Can you unlock the door to the meeting room\? The keys got all shuffled\./s,
@@ -536,18 +818,37 @@ test('a completed Private sync keeps its place in the final password', () => {
   assert.doesNotMatch(puzzle.work, /BIOHAZARD/)
 })
 
-test('the original beam puzzle unlocks a spreadsheet formula', () => {
-  const html = call(6)
-  assert.match(html, /class="unlocked" hidden/)
-  assert.equal(html.match(/class="mirror">\//g).length, 2)
-  assert.equal(html.match(/>#<\/text>/g).length, 2)
-  assert.match(html, /<text>\*<\/text>/)
-  assert.doesNotMatch(html, /material-icons|<polyline/)
-  assert.match(html, /Project Crossroads/)
-  assert.match(html, /Wanna play a game\?/)
-  assert.doesNotMatch(html, /species|brim|lollipop|bird|beam-letters/i)
+test('Crossroads starts with a populated sheet, a help popup and the invitation in chat', () => {
+  const [sheet, chat] = call(6).split('<section class="call-chat"')
+  assert.match(sheet, /class="unlocked" hidden/)
+  assert.equal(
+    sheet.match(/<g class="mirror"><rect [^>]+><text>\/<\/text><\/g>/g).length,
+    2,
+  )
+  assert.equal(sheet.match(/>#<\/text>/g).length, 2)
+  assert.match(sheet, /<text>\*<\/text>/)
+  assert.match(sheet, /asterisk block at I2/)
+  assert.match(sheet, /Project Crossroads/)
+  assert.match(chat, /Guest.*Wanna play a game\?/s)
+  assert.match(sheet, /popovertarget="move-help"/)
+  assert.match(
+    sheet,
+    /id="move-help" popover>Use the arrow keys or swipe to move your cursor\./,
+  )
+  assert.match(sheet, /aria-label="Undo"[^>]*><svg/)
+  assert.match(sheet, /aria-label="Reset"[^>]*><svg/)
+  assert.doesNotMatch(
+    sheet,
+    /Wanna play|>Undo<|>Reset<|species|brim|lollipop|bird|beam-letters/i,
+  )
   for (const answer of [meetings[6].answer, ...meetings[6].previousAnswers])
-    assert.ok(!html.toUpperCase().includes(answer))
+    assert.ok(!sheet.toUpperCase().includes(answer))
+})
+
+test('the beam opens I2 and Jeff has to walk onto it to read the formula', () => {
+  const approach = [...'rrrrruuu'].reduce(step, roomStart)
+  assert.equal(approach.player, 16)
+  assert.equal(step(approach, 'r'), approach)
   assert.deepEqual(beam(roomStart), [45, 46, 47, 48, 39, 30, 21, 12])
   assert.equal(step(roomStart, 'l').player, 37)
   const shore = step(roomStart, 'l')
@@ -567,6 +868,21 @@ test('the original beam puzzle unlocks a spreadsheet formula', () => {
   )
   const alternate = [...'drrluuurrurrddlurul'].reduce(step, roomStart)
   assert.equal(beam(alternate).at(-1), 17)
+  for (const open of [room, alternate]) {
+    assert.ok(open.broken)
+    assert.equal(open.visited, false)
+    const atStar = [...'r'.repeat(17 - open.player)].reduce(step, open)
+    assert.equal(atStar.player, 17)
+    assert.ok(atStar.visited)
+    const away = step(atStar, 'l')
+    assert.equal(away.player, 16)
+    assert.ok(away.visited)
+    assert.deepEqual(step(away, 'r'), atStar)
+  }
+  const diverted = step(alternate, 'l')
+  assert.notEqual(beam(diverted).at(-1), 17)
+  assert.ok(diverted.broken)
+  assert.ok([...'rrr'].reduce(step, diverted).visited)
 })
 
 test('the 4 PM appointment uses the same HAPPY FEET answer as the Crossroads formula', () => {
@@ -582,17 +898,23 @@ test('the 4 PM appointment uses the same HAPPY FEET answer as the Crossroads for
       ),
     ].map(([, ref, value]) => [ref, value]),
   )
-  const result = formula
-    .slice(1)
-    .split('&')
-    .map((term) => {
-      if (term === '" "') return ' '
-      const [, side, ref, n] = term.match(/^(LEFT|RIGHT)\(([A-I][1-7]),(\d)\)$/)
-      const value = entries.get(ref)
-      return side === 'LEFT'
-        ? value.slice(0, Number(n))
-        : value.slice(-Number(n))
-    })
+  assert.deepEqual(Object.fromEntries(entries), {
+    B3: 'FEEDBACK',
+    B5: 'HANGOUT',
+    G5: 'CHOPPY',
+  })
+  const [, base, start, count, suffix, n, prefix, delimiter, search] =
+    formula.match(
+      /^=REPLACE\((\w+),(\d+),(\d+),RIGHT\((\w+),(\d+)\)&" "&LEFT\((\w+),FIND\("(.)",(\w+)\)-1\)\)$/,
+    )
+  const position = entries.get(search).indexOf(delimiter)
+  assert.ok(position > 0)
+  const insert =
+    entries.get(suffix).slice(-Number(n)) +
+    ' ' +
+    entries.get(prefix).slice(0, position)
+  const result = [...entries.get(base)]
+    .toSpliced(Number(start) - 1, Number(count), insert)
     .join('')
   assert.equal(result, meetings[6].answer)
   assert.equal(result, 'HAPPY FEET')
@@ -705,16 +1027,17 @@ test('Erika keeps completed check-ins from both earlier puzzles', () => {
   }
 })
 
-test('Andrew’s Zoom call shows only the two friends and accepts roar in any case', () => {
+test('Andrew’s Zoom call starts with two friends, an empty chat and no answer hint', () => {
   const html = call(4)
   assert.equal(meetings[4].platform, 'zoom')
   assert.equal(meetings[4].clue, undefined)
   assert.equal(html.match(/<figure/g).length, 2)
   assert.match(html, /<figcaption>Andrew<\/figcaption>/)
   assert.match(html, /<figcaption>Jeff \(You\)<\/figcaption>/)
-  assert.doesNotMatch(
+  assert.doesNotMatch(html, /shared-screen|presenting|live-captions|<p>|roar/i)
+  assert.match(
     html,
-    /shared-screen|presenting|call-chat|live-captions|<p>|roar/i,
+    /chat-sender.*Andrew\s*<\/div>\s*<p class="chat-reply" role="status"><\/p>/s,
   )
   for (const reply of ['roar', 'ROAR', 'RoAr'])
     assert.equal(clean(reply), meetings[4].answer)
@@ -729,7 +1052,10 @@ test('partial meetings survive a reload and old or invalid placements reset safe
   const reloaded = JSON.parse(JSON.stringify(saved))
   const puzzle = board(reloaded)
   assert.equal(puzzle.verify(), false)
-  assert.deepEqual(reloaded, saved)
+  assert.deepEqual(reloaded, {
+    ...saved,
+    openedMeetings: [true, false, false, false, false, true, false],
+  })
   assert.equal(puzzle.work.match(/class="day-guest"/g).length, 1)
   for (const schedule of [
     [...day, ...Array(7).fill(null)],
@@ -756,4 +1082,31 @@ test('log out requires both correct placements and every individual solve', () =
   assert.ok(puzzle.verify())
   delete progress.meetingLog.lion
   assert.equal(puzzle.verify(), false)
+})
+
+test('only a successful logout saves the password and repeat logouts keep it', (t) => {
+  const progress = solvedMeetings()
+  const answer = memories[5].answer
+  const changed = t.mock.fn()
+  const puzzle = nineToFive({ progress, answer, changed })
+  delete progress.meetingLog.lion
+  assert.equal(puzzle.logOut(answer), false)
+  progress.meetingLog.lion = meetings[0].answer
+  assert.equal(puzzle.logOut('wrong'), false)
+  assert.equal(progress.done, undefined)
+  assert.equal(progress.guess, undefined)
+  assert.equal(changed.mock.callCount(), 0)
+
+  const password = answer.toLowerCase()
+  assert.ok(puzzle.logOut(password))
+  assert.equal(progress.done, true)
+  assert.equal(progress.guess, password)
+  assert.equal(changed.mock.callCount(), 1)
+
+  const saved = structuredClone(progress)
+  const revisit = nineToFive({ progress: saved, answer, changed })
+  assert.equal(revisit.logOut('wrong'), false)
+  assert.ok(revisit.logOut(answer))
+  assert.equal(saved.guess, password)
+  assert.equal(changed.mock.callCount(), 1)
 })

@@ -1,9 +1,14 @@
 import { $, clean, escapeText } from '../ui.js'
-import { meetings, renderCall } from './workday-meetings.js'
-import { connectLedger, jonSettled } from './workday-ledger.js'
+import {
+  meetings,
+  renderCall,
+  renderGallery,
+  shareLabel,
+} from './workday-meetings.js'
+import { connectLedger } from './workday-ledger.js'
 import { connectCaptions } from './workday-captions.js'
 import { connectGame } from './workday-games.js'
-import { connectEditor } from './workday-memo.js'
+import { connectNotifications } from './workday-notifications.js'
 import { connectReview } from './workday-review.js'
 
 const guests = {
@@ -43,43 +48,39 @@ function restore(schedule) {
   return Array(meetings.length).fill(null)
 }
 
-export function checkReply(meeting, id, reply) {
+function repliesFor(meeting, ready) {
+  return !ready && meeting.beforeReproduction
+    ? meeting.beforeReproduction
+    : meeting
+}
+
+export function checkReply(meeting, id, reply, ready = true) {
   if (!id) return 'Your message echoes...'
+  if (!ready && meeting.earlyReply) return meeting.earlyReply
+  const replies = repliesFor(meeting, ready)
   if (clean(reply) !== clean(meeting.answer))
-    return meeting.wrongReply ?? 'That doesn’t fit. Check your answer.'
-  if (id !== meeting.guest) return "What? That's out of my scope."
+    return replies.wrongReply ?? 'That doesn’t fit. Check your answer.'
+  if (id !== meeting.guest)
+    return replies.wrongGuestReply ?? "What? That's out of my scope."
   return ''
 }
 
 function meetingContents(i, id, solved) {
-  const {
-    time,
-    title,
-    detail,
-    answer,
-    solvedText = answer,
-    match,
-  } = meetings[i]
-  const description = solved && match ? match : detail
-  const detailClass = description.startsWith('https://')
+  const { time, title, detail, answer, solvedText = answer } = meetings[i]
+  const detailClass = detail.startsWith('https://')
     ? 'day-detail day-url'
     : 'day-detail'
   return `<span class="sr-only">${time}</span>
     <span class="avatar">${id ? `<img src="${src(id)}" alt="${escapeText(guests[id])}" draggable="false">` : ''}</span>
     <span>
       <span class="day-title">${escapeText(title)}</span>
-      <span class="${detailClass}">${escapeText(description)}</span>
+      <span class="${detailClass}">${escapeText(detail)}</span>
       ${solved ? `<span class="day-guest">✓ ${escapeText(solvedText)}</span>` : ''}
       ${id ? '' : '<span class="sr-only">Add guest</span>'}
     </span>`
 }
 
-function focusPassword() {
-  $('send').scrollIntoView({ block: 'center' })
-  $('workday-password').focus({ preventScroll: true })
-}
-
-export default function nineToFive({ progress, changed }) {
+export default function nineToFive({ progress, changed, answer, onLogout }) {
   if (progress.done) Object.assign(progress, solvedMeetings())
   const schedule = (progress.schedule = restore(progress.schedule))
   const log = (progress.meetingLog ??= {})
@@ -97,10 +98,29 @@ export default function nineToFive({ progress, changed }) {
     const { guest, answer } = meetings[i]
     return schedule[i] === guest && log[guest] === answer
   }
+  // Older calendars only recorded actions inside the call. Opening a meeting
+  // now counts even if Jeff leaves immediately or moves the guest elsewhere.
+  const opened = (progress.openedMeetings ??= meetings.map((meeting, i) =>
+    Boolean(solved(i) || drafts[meeting.guest] || meeting.hasWork?.(progress)),
+  ))
+  function callAction(i) {
+    if (opened[i] || solved(i)) return 'Rejoin'
+    return schedule[i] ? 'Start' : ''
+  }
   const verify = () => meetings.every((_, i) => solved(i))
   const locked = (id) => {
     const from = schedule.indexOf(id)
     return from !== -1 && solved(from)
+  }
+
+  function logOut(guess) {
+    if (!verify() || clean(guess) !== clean(answer)) return false
+    if (!progress.done) {
+      progress.guess = guess
+      progress.done = true
+      changed()
+    }
+    return true
   }
 
   // Moving an invitation can change two slots. Neither may be locked.
@@ -112,13 +132,14 @@ export default function nineToFive({ progress, changed }) {
     return true
   }
   const appointments = meetings.map(({ time, title }, i) => {
+    const action = callAction(i)
     return `<div class="day-hour">
       <span class="day-time">${time}</span>
       <div class="appointment-wrap" data-drop="${i}">
         <button type="button" class="appointment" data-event="${i}" data-guest="${schedule[i] ?? ''}" ${solved(i) ? 'disabled' : ''}>
           ${meetingContents(i, schedule[i], solved(i))}
         </button>
-        <button type="button" class="start-call" aria-label="Start ${escapeText(title)}" aria-haspopup="dialog" ${solved(i) ? 'hidden' : ''}>Start</button>
+        <button type="button" class="start-call" aria-label="${action} ${escapeText(title)}" aria-haspopup="dialog"${action ? '' : ' hidden'}>${action}</button>
       </div>
     </div>`
   })
@@ -151,13 +172,49 @@ export default function nineToFive({ progress, changed }) {
           </svg>
         </button>
       </div>
-      <div class="day-tip" id="day-tip" role="status">Drag a guest to a meeting or choose one during the call.</div>
+      <div class="day-tip" id="day-tip" role="status">Drag a guest to a meeting.</div>
+      <button type="button" id="workday-logout" aria-haspopup="dialog" hidden>Log out</button>
     </aside>
     <section class="day-view" aria-label="Friday meetings">
       <h2><span>25</span> Friday <small id="meeting-count">Meetings</small></h2>
       ${appointments.join('')}
       <div class="day-end"><span class="day-time">5 PM</span></div>
     </section>
+    <dialog id="logout-dialog" aria-labelledby="logout-title" aria-describedby="logout-prompt">
+      <form id="logout-form" autocomplete="off">
+        <div class="logout-bar">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 6v6l2.5 4.33"/>
+          </svg>
+          <time datetime="17:00">5:00 PM</time>
+          <button type="button" id="logout-close" aria-label="Back to meetings" title="Back to meetings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
+        <div class="logout-body">
+          <h3 id="logout-title">Time to log out</h3>
+          <p id="logout-prompt">How were your meetings today?</p>
+          <div class="logout-row">
+            <div class="logout-field">
+              <label for="workday-password">Password</label>
+              <input id="workday-password" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="logout-error" autofocus>
+              <button type="button" id="toggle-password" aria-label="Show password" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M2 12Q5.5 5 12 5t10 7q-3.5 7-10 7T2 12Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                  <path class="slash" d="m3 3 18 18"/>
+                </svg>
+              </button>
+            </div>
+            <button type="submit" aria-label="Log out">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+            </button>
+          </div>
+          <p id="logout-error" role="alert"></p>
+        </div>
+      </form>
+    </dialog>
     <dialog id="photo-viewer" aria-labelledby="guest-title" aria-describedby="guest-detail">
       <div class="guest-heading">
         <button type="button" id="guest-back" aria-label="Back to guests" hidden>
@@ -171,7 +228,9 @@ export default function nineToFive({ progress, changed }) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
         </button>
       </div>
-      <div id="guest-picker" class="photo-grid">${portraits}</div>
+      <div id="guest-picker" class="photo-grid">${portraits}
+        <button type="button" id="guest-remove" hidden>Remove guest</button>
+      </div>
       <div id="guest-profile" hidden>
         <div class="guest-picture" aria-live="polite"><img alt="" draggable="false"></div>
         <div class="guest-actions">
@@ -201,6 +260,10 @@ export default function nineToFive({ progress, changed }) {
           <time id="call-duration">00:00</time>
         </div>
         <div id="call-task"></div>
+        <section class="call-chat waiting" id="call-waiting" aria-label="In-call messages" hidden>
+          <p>You’re the only one here.</p>
+          <p class="chat-reply" id="call-echo" role="status"></p>
+        </section>
         <div class="call-controls">
           <input id="call-answer" aria-label="Meeting answer" autocomplete="off" spellcheck="false" autocapitalize="characters" required maxlength="40">
           <button type="submit" id="call-send">Send
@@ -251,25 +314,80 @@ export default function nineToFive({ progress, changed }) {
     const entries = [...board.querySelectorAll('.appointment')]
     const starts = [...board.querySelectorAll('.start-call')]
     const call = $('meeting')
+    const task = $('call-task')
     const field = $('call-answer')
     const send = $('call-send')
     let feedback = $('call-feedback')
     const tip = $('day-tip')
     const instructions = tip.textContent
+    const logout = $('workday-logout')
+    const dialog = $('logout-dialog')
+    const password = $('workday-password')
+    const togglePassword = $('toggle-password')
+    const error = $('logout-error')
     let active = null
     let selected = null
     let vacancy = null
 
+    function clearError() {
+      password.removeAttribute('aria-invalid')
+      error.textContent = ''
+    }
+    function openLogout() {
+      if (!dialog.isConnected || !verify()) return
+      clearError()
+      password.type = 'password'
+      togglePassword.setAttribute('aria-pressed', 'false')
+      if (progress.done)
+        password.value =
+          clean(progress.guess) === clean(answer) ? progress.guess : answer
+      dialog.showModal()
+      password.select()
+    }
+    logout.onclick = openLogout
+    $('logout-close').onclick = () => dialog.close()
+    dialog.onclick = (event) => {
+      if (event.target === dialog) dialog.close()
+    }
+    togglePassword.onclick = () => {
+      const show = password.type === 'password'
+      password.type = show ? 'text' : 'password'
+      togglePassword.setAttribute('aria-pressed', String(show))
+    }
+    password.value = progress.guess ?? ''
+    password.oninput = clearError
+    $('logout-form').onsubmit = (event) => {
+      event.preventDefault()
+      if (!dialog.open) return
+      if (!logOut(password.value)) {
+        password.setAttribute('aria-invalid', 'true')
+        error.textContent = 'Incorrect password'
+        password.focus()
+        password.select()
+        return
+      }
+      dialog.close()
+      onLogout()
+    }
+
     function draw() {
+      const count = meetings.filter((_, i) => solved(i)).length
+      const finished = count === meetings.length
+      $('meeting-count').textContent = `Meetings · ${count}/${meetings.length}`
+      board.classList.toggle('meetings-complete', finished)
+      tip.hidden = finished
+      logout.hidden = !finished
       directory.forEach((button) => {
         const id = button.dataset.guest
         const alt = guests[id]
         const index = schedule.indexOf(id)
         const time = meetings[index]?.time
-        button.disabled = locked(id)
         const inPicker = picker.contains(button)
+        const answered = locked(id)
+        button.disabled = answered && (inPicker || !finished)
         const isCurrent = inPicker && index === active
         if (inPicker) button.setAttribute('aria-current', String(isCurrent))
+        else if (finished) button.removeAttribute('aria-pressed')
         else button.setAttribute('aria-pressed', String(id === selected))
         button.setAttribute(
           'aria-label',
@@ -279,7 +397,7 @@ export default function nineToFive({ progress, changed }) {
         button.querySelector('.contact-info').textContent = isCurrent
           ? 'Current'
           : time
-            ? `${button.disabled ? '✓ ' : ''}${time}`
+            ? `${answered ? '✓ ' : ''}${time}`
             : ''
       })
       entries.forEach((button, i) => {
@@ -293,7 +411,10 @@ export default function nineToFive({ progress, changed }) {
           button.innerHTML = meetingContents(i, id, answered)
         }
         button.disabled = answered
-        starts[i].hidden = answered
+        const action = callAction(i)
+        starts[i].hidden = !action
+        starts[i].textContent = action
+        starts[i].setAttribute('aria-label', `${action} ${meetings[i].title}`)
         button.setAttribute(
           'aria-pressed',
           String(id ? id === selected : vacancy === i),
@@ -305,9 +426,6 @@ export default function nineToFive({ progress, changed }) {
           : selected
             ? 'Choose a meeting for this guest.'
             : instructions
-      const count = meetings.filter((_, i) => solved(i)).length
-      $('meeting-count').textContent = `Meetings · ${count}/${meetings.length}`
-      $('send').hidden = count !== meetings.length
     }
 
     function toggle(id, onLabel, offLabel) {
@@ -323,47 +441,110 @@ export default function nineToFive({ progress, changed }) {
     const setCamera = toggle('call-camera', 'Stop video', 'Start video')
     const setGallery = toggle('call-view', 'Shared screen', 'Gallery')
     let review
+    let finishNotifications
     let clock
-    call.onclose = () => clearInterval(clock)
+    let ready
+    let departure
+    call.onclose = () => {
+      clearInterval(clock)
+      clearTimeout(departure)
+    }
+    function syncGuest() {
+      const id = schedule[active]
+      $('call-guest').textContent = id ? 'Change guest' : 'Add guest'
+      $('call-waiting').hidden = Boolean(id)
+      $('call-feedback').hidden = !id
+      $('call-feedback').textContent = ''
+      const chat = task.querySelector('.call-chat')
+      if (chat) chat.hidden = !id
+      feedback = id
+        ? (task.querySelector('.chat-reply') ?? $('call-feedback'))
+        : $('call-echo')
+      feedback.textContent = ''
+    }
+    function showCompletion(rejoining) {
+      const meeting = meetings[active]
+      call.classList.add('completed')
+      finishNotifications?.()
+      $('call-guest').disabled = field.disabled = send.disabled = true
+      field.value = `✓ ${meeting.answer}`
+      feedback.textContent = repliesFor(meeting, ready).solvedReply ?? ''
+      // Keep the call toolbar and scrollable documents usable.
+      call.onkeydown = null
+      for (const el of task.querySelectorAll(
+        'input, select, button:not([data-inspect])',
+      ))
+        el.disabled = true
+      if (!progress.erikaFollowupSeen)
+        task.querySelector('.caption-followup')?.remove()
+
+      if (meeting.leaveOnSolve) {
+        // The guest leaves the video call, but Jeff keeps sharing until he leaves.
+        setGallery(false)
+        const guest = task.querySelector('.call-video:not(.self-view)')
+        function guestLeft() {
+          guest.remove()
+          $('call-echo').textContent = ''
+          $('call-waiting').hidden = false
+        }
+        if (rejoining) guestLeft()
+        else departure = setTimeout(guestLeft, 1500)
+      }
+    }
     function showCallContent() {
       const meeting = meetings[active]
       const id = schedule[active]
-      $('call-guest').textContent = id ? 'Change guest' : 'Add guest'
-      $('call-task').innerHTML = renderCall(meeting, id && src(id), guests[id])
-      feedback.textContent = ''
-      feedback = call.querySelector('.chat-reply') ?? $('call-feedback')
-      connectEditor(call, progress, () => {
-        feedback.textContent = ''
-        changed()
-      })
+      const completed = solved(active)
+      call.classList.remove('completed')
+      task.innerHTML = renderCall(meeting, id && src(id), guests[id])
+      ready = true
+      $('call-guest').disabled = field.disabled = send.disabled = false
+      syncGuest()
       setGallery(false)
       $('call-view').hidden = !call.querySelector('.shared-screen')
-      send.disabled = false
-      field.disabled = false
-      field.value = id ? (drafts[meeting.guest] ?? '') : ''
-      field.placeholder = id
-        ? (meeting.placeholder ?? meeting.answer.replace(/[A-Z]/g, '·'))
-        : 'Send a message'
-      field.autocapitalize = id ? 'characters' : 'sentences'
-      field.setAttribute('aria-label', id ? 'Meeting answer' : 'Chat message')
-      function setSolved(done) {
-        send.disabled = !done
-        feedback.textContent = ''
+      field.value = drafts[meeting.guest] ?? ''
+      field.placeholder =
+        meeting.placeholder ?? meeting.answer.replace(/[A-Z]/g, '·')
+      field.setAttribute('aria-label', 'Meeting answer')
+      function showFollowUp(done) {
         if (meeting.followUp) {
-          field.disabled = !done
           call.querySelector('.chat-followup').textContent = done
             ? meeting.followUp
             : ''
         }
       }
-      connectGame(call, progress, changed, setSolved)
-      review = connectReview(call, meeting, progress, changed)
-      connectLedger(call, meeting, progress, changed)
-      connectCaptions(call, progress, changed)
+      function setReady(done) {
+        ready = done
+        feedback.textContent = ''
+        if (!meeting.earlyReply) field.disabled = send.disabled = !done
+        showFollowUp(done)
+      }
+      // Jeff can diagnose the bug from the code alone. Reproducing it
+      // changes Winston's question without gating the reply.
+      finishNotifications = connectNotifications(
+        call,
+        progress,
+        changed,
+        (reproduced) => {
+          ready = reproduced
+          feedback.textContent = ''
+          showFollowUp(reproduced)
+        },
+      )
+      connectGame(call, progress, changed, setReady, completed)
+      review = connectReview(call, meeting, progress, changed, completed)
+      connectLedger(call, progress, changed, setReady, completed)
+      if (completed) showCompletion(true)
+      else connectCaptions(call, progress, changed)
     }
     function openCall(i) {
+      if (!callAction(i)) return
       active = i
       selected = vacancy = null
+      if (!opened[i] && !solved(i)) {
+        opened[i] = true
+        changed()
+      }
       draw()
       const meeting = meetings[i]
       call.dataset.platform = meeting.platform ?? 'meet'
@@ -393,7 +574,6 @@ export default function nineToFive({ progress, changed }) {
     $('leave-call').onclick = () => call.close()
     field.oninput = () => {
       feedback.textContent = ''
-      if (!schedule[active]) return
       const key = review?.pending ? 'accessLines' : meetings[active].guest
       drafts[key] = field.value
       review?.update()
@@ -404,23 +584,23 @@ export default function nineToFive({ progress, changed }) {
       if (send.disabled) return
       const meeting = meetings[active]
       const id = schedule[active]
-      if (review?.pending) return review.sendLines()
-      if (id && meeting.earlyReply && !jonSettled(progress.rehearsal)) {
-        feedback.textContent = ''
-        call.querySelector('.chat-followup').textContent = meeting.earlyReply
+      if (id && review?.pending) return review.sendLines()
+      const { guest, answer } = meeting
+      $('call-feedback').textContent = ''
+      const response = checkReply(meeting, id, field.value, ready)
+      if (response) {
+        feedback.textContent = response
         return
       }
-      const { guest, answer } = meeting
-      feedback.textContent = checkReply(meeting, id, field.value)
-      if (feedback.textContent) return
       log[guest] = answer
       delete drafts[guest]
-      call.close()
       draw()
       changed()
-      if (!$('send').hidden) focusPassword()
-      else
-        starts.find((button) => !button.hidden).focus({ preventScroll: true })
+      showCompletion(false)
+      // A second Enter after sending mustn't hang up Jeff's screen share.
+      if (meeting.leaveOnSolve) $('call-title').focus({ preventScroll: true })
+      else $('leave-call').focus()
+      if (verify()) call.addEventListener('close', openLogout, { once: true })
     }
 
     function place(id, to) {
@@ -431,7 +611,7 @@ export default function nineToFive({ progress, changed }) {
       changed()
     }
     draw()
-    if (progress.done) return
+    if (!progress.done && verify()) openLogout()
     bindPhotos(board, place)
     for (const button of directory) {
       const id = button.dataset.guest
@@ -486,6 +666,7 @@ export default function nineToFive({ progress, changed }) {
     function showPicker() {
       profile.hidden = back.hidden = true
       picker.hidden = false
+      $('guest-remove').hidden = !schedule[active]
       title.textContent = $('call-guest').textContent
       detail.textContent = `${meetings[active].time} · ${meetings[active].title}`
       if (!viewer.open) viewer.showModal()
@@ -519,10 +700,15 @@ export default function nineToFive({ progress, changed }) {
           ? 'Select guest'
           : `Add to ${meetings[to].time}`
       if (!viewer.open) viewer.showModal()
-      if (!profile.contains(document.activeElement)) confirm.focus()
+      if (!confirm.hidden && !profile.contains(document.activeElement))
+        confirm.focus()
     }
     function zoom(id) {
-      available = contacts.filter((guest) => !locked(guest))
+      const reviewing = verify()
+      confirm.hidden = reviewing
+      available = reviewing
+        ? contacts
+        : contacts.filter((guest) => !locked(guest))
       if (!available.length) return
       prev.hidden = next.hidden = available.length === 1
       current = id ?? available[0]
@@ -535,6 +721,10 @@ export default function nineToFive({ progress, changed }) {
     }
     $('enlarge-photos').onclick = () => zoom(selected)
     $('call-guest').onclick = () => zoom(schedule[active])
+    $('guest-remove').onclick = () => {
+      viewer.close()
+      changeGuest(null)
+    }
     prev.onclick = () => step(-1)
     next.onclick = () => step(1)
     back.onclick = showPicker
@@ -555,42 +745,35 @@ export default function nineToFive({ progress, changed }) {
         if (x < left || x > right || y < top || y > bottom) viewer.close()
       }
     }
+    function changeGuest(id) {
+      const previous = schedule[active]
+      if (solved(active) || previous === id) return
+      if (id) place(id, active)
+      else place(previous, null)
+      const meeting = meetings[active]
+      // Captions belong to the live call. A shared document or game stays
+      // mounted so a guest change cannot reset edits, animation or undo.
+      if (meeting.guest === 'lion' && (!id || !previous))
+        return showCallContent()
+      task.querySelector('.call-gallery').outerHTML = renderGallery(
+        meeting,
+        id && src(id),
+        guests[id],
+      )
+      const label = task.querySelector('.presenting span')
+      if (label) label.textContent = shareLabel(meeting, id)
+      syncGuest()
+    }
     confirm.onclick = () => {
       viewer.close()
-      if (call.open) {
-        if (schedule[active] === current) return
-        const joining = !schedule[active]
-        place(current, active)
-        if (joining) {
-          showCallContent()
-          call.scrollTop = 0
-          return
-        }
-        for (const feed of call.querySelectorAll('.call-video:not(.self-view)'))
-          feed.firstElementChild.replaceWith(image.cloneNode())
-        $('call-guest').textContent = 'Change guest'
-        feedback.textContent = ''
-        return
-      }
+      if (call.open) return changeGuest(current)
       if (vacancy !== null) return place(current, vacancy)
       selected = current
       draw()
     }
   }
 
-  return {
-    rules: '',
-    work,
-    prompt: '',
-    controls: '',
-    answerField: (box) => `<label for="workday-password">Password:</label>
-      ${box('guess', 'Password', '', 'id="workday-password"')}`,
-    submitLabel: 'Log out',
-    focusPassword,
-    setup,
-    verify,
-    assign,
-  }
+  return { work, setup, verify, assign, logOut }
 }
 
 // Keep the original button in place. The floating profile follows mouse, pen or touch.
@@ -612,6 +795,7 @@ function bindPhotos(board, move) {
   board.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary || e.button !== 0 || drag) return
     suppressClick = false
+    if (board.classList.contains('meetings-complete')) return
     const source = e.target.closest('.photo-tray .contact, .appointment')
     if (!source?.dataset.guest || source.disabled) return
     e.target.setPointerCapture(e.pointerId)

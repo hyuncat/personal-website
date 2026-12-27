@@ -1,3 +1,7 @@
+import { memories } from '../memories.js'
+import { moveFinder } from './table-search.js'
+import { words } from './table-words.js'
+
 // Squares are numbered from A1 in reading order.
 export const size = 15
 export const tray = size * size
@@ -91,15 +95,51 @@ export function score(board, draft) {
   }
 }
 
+// Keep the longest connected run when a loose tile is out of place. If two
+// runs tie, only their shared tiles are unambiguous. Fixed tiles can bridge gaps.
+export function misplacedTiles(board, draft) {
+  const runs = []
+  for (const start of draft.keys()) {
+    for (const step of [1, size]) {
+      const run = new Map()
+      for (let p = start; p < tray; p += step) {
+        if (draft.has(p)) run.set(p, draft.get(p))
+        else if (!board.has(p)) break
+        if (step === 1 && (p + 1) % size === 0) break
+      }
+      if (score(board, run)) runs.push(run)
+    }
+  }
+  if (!runs.length) return new Set(draft.keys())
+  const longest = Math.max(...runs.map((run) => run.size))
+  const best = runs.filter((run) => run.size === longest)
+  return new Set(
+    [...draft.keys()].filter((p) => best.some((run) => !run.has(p))),
+  )
+}
+
 // Fixed from the first turn. The score calculation never consults these.
 export const marks = 'D7 F6 G14 H14 J14 L15 B9 C15'.split(' ').map(square)
+const letters = [...memories[8].answer].sort().join('')
+function matchesMarks(board, fresh) {
+  return (
+    marks
+      .map((p) => fresh?.get(p) ?? board.get(p))
+      .sort()
+      .join('') === letters
+  )
+}
 
 export function finished(game) {
   return game.log.length >= game.endAt
 }
 
 export function hasWon(game) {
-  return finished(game) && game.scores[0] > game.scores[1]
+  return (
+    finished(game) &&
+    game.scores[0] > game.scores[1] &&
+    matchesMarks(game.board)
+  )
 }
 
 const plays = [
@@ -198,75 +238,193 @@ export function placement(board, { word, start, step }) {
   return score(board, new Map(path.filter(([pos]) => !board.has(pos))))
 }
 
-// The reply engine searches her favourite words, including the two
-// edge extensions available if the usual hooks have been cut off.
+// The full set of two-letter words plus extra hooks and puzzle spellings.
 const twos =
   'AA AB AD AE AG AH AI AL AM AN AR AS AT AW AX AY BA BE BI BO BY DA DE DO ED EF EH EL EM EN ER ES ET EW EX FA FE GI GO HA HE HI HM HO ID IF IN IS IT JO KA KI LA LI LO MA ME MI MM MO MU MY NA NE NO NU OD OE OF OH OI OK OM ON OP OR OS OW OX OY PA PE PI PO QI RE SH SI SO TA TE TI TO UH UM UN UP US UT WE WO XI XU YA YE YO ZA'
-const favourites = (
+const shortWords = (
   twos +
   ' HIN HAJ KEEF JOY JAY JAM JOB JAR JET JIN HAY HAM HAS HIS HER SHE SHY SAY YES YAM HIM SKI SKY KEY KEN ELF FEW FEE FLY FLU LAY MAY MIL SIM SLIM SHIM MYTH SILK MILK AZURITES AXILLARS AXILLARY LAZURITE LAZURITES MAXILLARY'
 ).split(' ')
 // Cache the puzzle's NWL2023 spellings independently of the solution.
 // Editing a move or a hint must never make a new spelling legal.
 export const known = new Set([
-  ...favourites,
+  ...shortWords,
+  ...words,
   ...'AVE TUBEROSE APHID RUGOSA ADO PRO AVA NEWEL BOYOS COGWHEEL PAVE GRADINE EPIGONES EPIGONISM STEATITE RECONDITE PAST PASTA SPAWN ORE AZURITE AXILLAR NOW READING GRAINED DERAIGN GARDENIA GRADIENT DRAINAGE PIGEONS EPIGONS PINGOES ENTICED TRAIN TREADING ADHERING GRAIN GRADE READ RAIN DINE RIDE RING RAGE AREA AND RED ARE EAR DIG DIE AID AIR END AGE RAN RID DEN DIN NAG GIN GOD EAT TEA DORE HAE GIPONS OPS GAD'.split(
     ' ',
   ),
 ])
 export const pass = { fresh: new Map(), word: 'Pass', words: [], total: 0 }
 
-function replyFits(board, rack, draft) {
-  if (!draft.size || draft.size > 3 || leave(rack, draft) === null) return null
-  const candidate = score(board, draft)
-  return candidate?.words.every((w) => known.has(w.word)) ? candidate : null
+export const localMoves = moveFinder(known, size, score)
+
+const highest = (a, b) => b.total - a.total
+
+// Count each new tile once and each reused letter in the main word half.
+export const tileCost = (move) => (move.word.length + move.fresh.size) / 2
+function preferShort(target) {
+  // Trade up to four points of distance from the target for a tile saved.
+  // This orders candidates without changing any play's actual score.
+  const rank = (move) => Math.abs(move.total - target) + 4 * tileCost(move)
+  return (a, b) => rank(a) - rank(b) || a.total - b.total
 }
 
-// Prefer the personal replies along the prepared continuation. Once the
-// position differs, defend the open edges and score the best legal fallback.
-export function onPlannedLine(game) {
-  return game.log.every((m, i) => {
-    const expected = moves[i]
-    if (!expected || m.word !== expected.word) return false
-    return line(expected.word, expected.start, expected.step).every(
-      ([p, ch]) => game.board.get(p) === ch,
-    )
-  })
+function after(board, move) {
+  const next = new Map(board)
+  for (const [p, ch] of move.fresh) next.set(p, ch)
+  return next
+}
+
+// Check a previously discovered play again after the other player moves.
+// Even when all its squares are free, the words it forms can change.
+function replay(board, move) {
+  const result = score(board, move.fresh)
+  return result?.words.every(({ word }) => known.has(word)) ? result : null
+}
+
+function finishGame(board, options, gap) {
+  if (gap < 0) return pass
+  const finish = options
+    .filter((m) => m.total < gap && matchesMarks(board, m.fresh))
+    .sort(highest)[0]
+  if (finish) return finish
+  const wins = options.filter((m) => m.total > gap)
+  return wins.sort(preferShort(gap + 1))[0] ?? options.sort(highest)[0]
+}
+
+// Jeff drew the last tile. Try compact replies first, but check every legal
+// local finish on the resulting board, including newly opened premiums.
+function defendLastTurn(game, options, threats, gap) {
+  let best = pass
+  let bestMargin = -Infinity
+  for (const move of options) {
+    const lead = move.total - gap
+    if (lead <= bestMargin) continue
+    const board = after(game.board, move)
+    // If an existing threat still beats our best defense, prune this branch.
+    const refuted = threats.some((threat) => {
+      if (lead - threat.total > bestMargin) return false
+      const reply = replay(board, threat)
+      return (
+        reply &&
+        lead - reply.total <= bestMargin &&
+        !matchesMarks(board, reply.fresh)
+      )
+    })
+    if (refuted) continue
+    let margin = lead // Jeff can always pass.
+    for (const reply of localMoves(board, game.racks[0])) {
+      if (lead - reply.total < margin && !matchesMarks(board, reply.fresh))
+        margin = lead - reply.total
+    }
+    if (margin > 0) return move
+    if (margin > bestMargin) {
+      bestMargin = margin
+      best = move
+    }
+  }
+  return best
+}
+
+// If Sarah empties the bag, Jeff plays once and she gets the last reply.
+// Check that she can cover every overtake, using only her actual refill.
+function canClose(game, move, lead) {
+  const board = after(game.board, move)
+  const rack = leave(game.racks[1], move.fresh) + game.bag
+  const threats = localMoves(board, game.racks[0]).sort(highest)
+  let answer
+  for (const threat of [...threats, pass]) {
+    const gap = threat.total - lead
+    if (gap < 0) break
+    const next = after(board, threat)
+    if (matchesMarks(next)) continue
+    if (answer && replay(next, answer)?.total > gap) continue
+    answer = localMoves(next, rack).sort(highest)[0]
+    if (!answer || answer.total <= gap) return false
+  }
+  return true
 }
 
 export function opponent(game) {
-  const { board, racks, log } = game
-  if (onPlannedLine(game)) {
-    const play = moves[log.length]
-    const move = placement(board, play)
-    return { ...move, word: play.word }
+  const { board, racks, log, scores, bag } = game
+  const gap = scores[0] - scores[1]
+  const lastTurn = log.length + 1 === game.endAt
+  if (gap < 0 && (lastTurn || log.at(-1) === pass)) return pass
+  const options = localMoves(board, racks[1])
+  if (!options.length) return pass
+  if (lastTurn) return finishGame(board, options, gap)
+
+  // Keep Sarah's prepared openings whenever the same opportunity arises.
+  const plan = moves[log.length]
+  if (plan && gap > 0 && bag.length) {
+    const prepared = options.find(
+      (m) => m.word === plan.word && m.fresh.has(square(plan.start)),
+    )
+    if (
+      prepared &&
+      prepared.total > gap &&
+      prepared.total - gap <= 60 &&
+      (prepared.fresh.size < bag.length ||
+        canClose(game, prepared, prepared.total - gap))
+    )
+      return prepared
   }
-  let best = pass
-  for (const word of favourites) {
-    for (const step of [1, size]) {
-      for (let start = 0; start < tray; start++) {
-        const offset = step === 1 ? start % size : Math.floor(start / size)
-        if (
-          offset + word.length > size ||
-          (offset && board.has(start - step)) ||
-          (offset + word.length < size && board.has(start + step * word.length))
-        )
-          continue
-        const parts = new Map()
-        let i = 0
-        for (; i < word.length; i++) {
-          const pos = start + i * step
-          if (board.has(pos)) {
-            if (board.get(pos) !== word[i]) break
-          } else if (!racks[1].includes(word[i]) || parts.size === 3) break
-          else parts.set(pos, word[i])
-        }
-        if (i !== word.length) continue
-        const test = replyFits(board, racks[1], parts)
-        if (!test) continue
-        if (test.total > best.total) best = { ...test, word }
-      }
+
+  const threats = localMoves(board, racks[0]).sort(highest)
+  const danger = threats[0]?.total ?? 0
+  if (!bag.length) {
+    // Jeff plays last. Aim just above the best visible threat, then check
+    // whether the reply would give him something even stronger.
+    options.sort(preferShort(gap + danger + 8))
+    const close = options.filter((m) => m.total - gap <= 60)
+    const bigger = options.filter((m) => m.total - gap > 60)
+    return defendLastTurn(game, [...close, pass, ...bigger], threats, gap)
+  }
+
+  // Keep the lead within a sweep unless Jeff already has a bigger play.
+  // Build a little extra room before the last refill.
+  const late = bag.length <= 9
+  const cushion = Math.min(
+    54,
+    late ? Math.max(50, danger + 8) : Math.max(35, danger),
+  )
+  const preferred = preferShort(gap + cushion)
+  const ceiling = danger >= 70 ? Math.min(danger, 90) : 60
+  const close = options.filter((m) => m.total - gap <= ceiling).sort(preferred)
+  if (!close.length) return gap < 0 ? pass : options.sort(preferred)[0]
+
+  // Try to keep the last draw. Look ahead on a short list of candidates
+  // while the bag is still in play to keep the board responsive.
+  const endings = close
+    .filter((m) => m.fresh.size >= bag.length)
+    .sort(preferShort(gap + 24))
+  for (const m of endings.slice(0, 10))
+    if (canClose(game, m, m.total - gap)) return m
+
+  const ongoing = close.filter((m) => m.fresh.size < bag.length)
+  if (!ongoing.length) return close.sort(highest)[0]
+  // Check blocks first when Jeff has a sweep-sized threat. A strong play
+  // can open a new triple, so rescore his best counter on each new board.
+  const blocks =
+    danger >= 60
+      ? ongoing.filter((m) => !replay(after(board, m), threats[0])).slice(0, 4)
+      : []
+  let best
+  let bestMargin = -Infinity
+  for (const m of [...new Set([...blocks, ...ongoing])].slice(0, 8)) {
+    const replies = localMoves(after(board, m), racks[0])
+    const counter = replies.reduce(
+      (max, reply) => Math.max(max, reply.total),
+      0,
+    )
+    const margin = m.total - gap - counter
+    if (margin > bestMargin) {
+      best = m
+      bestMargin = margin
     }
+    // Early on Sarah has time to recover a small deficit. Near the end
+    // keep looking for a move that holds the lead after Jeff answers.
+    if (margin >= (late ? 8 : -12)) break
   }
   return best
 }

@@ -123,14 +123,14 @@ export function codeReview(fixed = false) {
   </div>`
 }
 
-export function connectReview(call, meeting, progress, changed) {
+export function connectReview(call, meeting, progress, changed, completed) {
   const editor = call.querySelector('.code-review')
   if (!editor) return
   const field = call.querySelector('#call-answer')
-  const response = call.querySelector('.chat-followup')
+  const response = call.querySelector('.chat-reply')
   const buttons = [...editor.querySelectorAll('button[data-line]')]
   const review = {
-    pending: !reviewLinesCorrect(progress.reviewedLines ?? ''),
+    pending: !completed && !reviewLinesCorrect(progress.reviewedLines ?? ''),
     update,
     sendLines,
   }
@@ -165,8 +165,7 @@ export function connectReview(call, meeting, progress, changed) {
 
   function sendLines() {
     if (!reviewLinesCorrect(field.value)) {
-      response.textContent =
-        'Trace read_file → edit_file → run_command. What happens when the search switches sides?'
+      response.textContent = meeting.wrongReply
       return
     }
     progress.reviewedLines = field.value

@@ -1,3 +1,5 @@
+import { slidePaths } from './sliding-blocks.js'
+
 // The sketch fits a 9 by 13 grid. Positions are row * 9 + column.
 export const columns = 9
 export const rows = 13
@@ -215,19 +217,7 @@ export function slide(state, i) {
 
 // A tap uses the same one-tile steps as a drag, including any camera crossings.
 export function destinations(state, i) {
-  const { positions } = state
-  const { canStep, landing } = slide(state, i)
-  const queue = [positions[i]],
-    paths = new Map([[positions[i], []]])
-  for (const p of queue)
-    for (const d of directions) {
-      const q = p + d
-      if (paths.has(q) || !canStep(p, q)) continue
-      paths.set(q, [...paths.get(p), q])
-      if (!landing(q)) queue.push(q)
-    }
-  paths.delete(positions[i])
-  return paths
+  return slidePaths(state.positions[i], columns, slide(state, i))
 }
 
 // A second nudge towards a toy is a new swat, even if Irina didn't move.

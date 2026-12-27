@@ -7,15 +7,8 @@ import tradingFours, { restoreMusicBox } from './puzzles/jazz.js'
 import nineToFive, { solvedMeetings } from './puzzles/nine-to-five.js'
 import happyWanderers from './puzzles/happy-wanderers.js'
 import irina from './puzzles/irina.js'
-import acrossTheTable from './puzzles/across-the-table.js'
 import drinks from './puzzles/drinks.js'
 import { arrangeTiles, tileOrder } from './puzzles/picture.js'
-
-// A memory without a board needs only its clue and answer in memories.js.
-const puzzles = {
-  5: nineToFive,
-  8: acrossTheTable,
-}
 
 function watchArtwork(app) {
   const expired = $('calendar-expired')
@@ -101,18 +94,18 @@ function initCalendar() {
     $('secret-retry').hidden = true
   }
 
-  // Only the development page renders these controls.
-  const solve = $('solve-memory-tiles')
-  function devHome(tiles = [], faceUp = 0) {
+  function returnHome(tiles = [], faceUp = 0) {
     flipping = tiles
-    save()
     history.replaceState(history.state, '', '#home')
     render({ faceUp })
   }
 
+  // Only the development page renders these controls.
+  const solve = $('solve-memory-tiles')
   $('reset-memory-box')?.addEventListener('click', () => {
     state = { 4: restoreMusicBox() }
-    devHome()
+    save()
+    returnHome()
   })
 
   function home(done, faceUp) {
@@ -123,7 +116,8 @@ function initCalendar() {
   <h1>Memory Box</h1>
   <div class="tiles">${board.order
     .map((id) => {
-      const solved = Boolean(state[id]?.done)
+      // A dev preview can flip a tile for this render without saving a solve.
+      const solved = Boolean(state[id]?.done) || flipping.includes(id)
       const turned = solved && id !== faceUp
       const title = escapeText(memories[id].title)
       const front = title + (solved ? ', solved' : '')
@@ -168,7 +162,7 @@ function initCalendar() {
     flipping = []
   }
 
-  function render({ preview, faceUp = 0 } = {}) {
+  async function render({ preview, faceUp = 0 } = {}) {
     disposePuzzle?.()
     disposePuzzle = null
     const remaining = picture.filter((id) => !state[id]?.done)
@@ -197,7 +191,8 @@ function initCalendar() {
           state[tile] ??= {}
           state[tile].done = true
         }
-        devHome(tiles, center)
+        save()
+        returnHome(tiles, center)
       }
     }
     gift.close()
@@ -215,9 +210,13 @@ function initCalendar() {
     const cheese = id === 9
     const room = id === 2 || id === 7
     const musicBox = id === 4
-    const showBack = (room || cheese) && progress.done
+    const workday = id === 5
+    const table = id === 8
+    const showBack = (room || cheese || table) && progress.done
+    const flip = () =>
+      `<div class="tile flipping reveal">${art(id, true)}${art(id)}</div>`
     const reveal = () => {
-      if (room) return ''
+      if (room || workday || table || (memory.rebus && !note)) return ''
       if (cheese) return `<span class="sr-only">${escapeText(answer)}</span>`
       if (overUnder)
         return `<figure class="over-under">
@@ -227,22 +226,14 @@ function initCalendar() {
       return `<div class="note">
    ${letterIndex || memory.rebus ? '' : `<span class="tag">${escapeText(answer)}</span>`}
    ${note ? `<blockquote>${escapeText(note)}</blockquote>` : ''}
-   ${musicBox ? '' : '<a class="btn" data-astro-reload href="#home">Back to the tiles →</a>'}
  </div>`
     }
     const header = () => `<nav>${$('calendar-back').innerHTML}
    <span class="tag">0${id} / 09</span></nav>
-   <div class="hero">${art(id, showBack)}<div><div class="tag">${progress.done ? escapeText(solvedLabel) : 'Memory Box'}</div>
+   <div class="hero">${preview && progress.done ? flip() : art(id, showBack)}<div><div class="tag">${progress.done ? escapeText(solvedLabel) : 'Memory Box'}</div>
    <h1>${escapeText(title)}</h1>
    ${clue ? `<p class="clue">${escapeText(clue)}</p>` : ''}</div></div>
    <section id="found" aria-live="polite">${progress.done ? reveal() : ''}</section>`
-    function freeze() {
-      for (const el of app.querySelectorAll(
-        '.desk input,.desk select,.desk button',
-      ))
-        el.disabled = true
-      app.querySelector('.hero .tag').textContent = solvedLabel
-    }
     function finishPuzzle() {
       if (progress.done) return
       progress.done = true
@@ -250,12 +241,19 @@ function initCalendar() {
         save()
         flipping = [id]
       }
-      app.querySelector('.hero .art').outerHTML =
-        `<div class="tile flipping reveal">${art(id, true)}${art(id)}</div>`
-      freeze()
+      app.querySelector('.hero .art').outerHTML = flip()
+      app.querySelector('.hero .tag').textContent = solvedLabel
       $('found').innerHTML = reveal()
-      if (!room) $('actions').hidden = true
+      if ($('actions')) $('actions').hidden = true
       if (!cheese) window.scrollTo(0, 0)
+    }
+    function endingPreview(round) {
+      const template = $('ending-preview')
+      if (!template) return
+      const skip = template.content.firstElementChild.cloneNode(true)
+      if (preview) skip.textContent = 'Back to game'
+      skip.onclick = () => render(preview ? {} : { preview: round(template) })
+      app.querySelector('nav .tag').replaceWith(skip)
     }
     if (cheese) return drinks({ app, progress, header, finishPuzzle })
     if (id === 6) {
@@ -269,13 +267,7 @@ function initCalendar() {
         answer,
         preview: Boolean(preview),
       })
-      const skip =
-        $('wanderers-preview')?.content.firstElementChild.cloneNode(true)
-      if (skip) {
-        if (preview) skip.textContent = 'Back to puzzle'
-        skip.onclick = () => render(preview ? {} : { preview: {} })
-        app.querySelector('nav .tag').replaceWith(skip)
-      }
+      endingPreview(() => ({}))
       return
     }
     if (room) {
@@ -288,7 +280,10 @@ function initCalendar() {
         save: saveRound,
         finishPuzzle,
       })
-      if (id === 7) {
+      if (id === 2) {
+        endingPreview(({ dataset }) => ({ moves: JSON.parse(dataset.yard) }))
+        if (preview) $('restartRoom').hidden = true
+      } else {
         const skip =
           $('irina-preview')?.content.firstElementChild.cloneNode(true)
         if (skip) {
@@ -338,98 +333,82 @@ function initCalendar() {
         app,
         progress,
         header,
-        save,
+        save: saveRound,
         finishPuzzle,
         note,
         letterIndex,
       })
+      endingPreview(() => ({ done: true }))
       return
     }
-    function changed() {
-      saveRound()
-      if ($('message')) $('message').textContent = ''
-      if ($('status')) $('status').textContent = ''
-    }
-    const inputs = fields(progress)
-    const puzzle = puzzles[id]?.({ progress, changed, answer, ...inputs })
-    if (!puzzle) app.className = 'clue-page'
-    const controls =
-      puzzle?.controls ??
-      '<button class="quiet" id="check" type="button">Check my work</button>'
-    const placeholder = puzzle
-      ? answer
-          .split(' ')
-          .map((w) => '·'.repeat(w.length))
-          .join('   ')
-      : 'Your answer'
-    app.innerHTML = `${header()}
-  ${
-    puzzle
-      ? `${puzzle.intro ? `<p class="intro">${puzzle.intro}</p>` : ''}
-   <div>${puzzle.rules}</div><div class="desk">${puzzle.work}</div>`
-      : ''
-  }
-  <section id="actions" ${progress.done ? 'hidden' : ''}>
-   ${puzzle ? `${controls} <span id="status" class="sub" role="status"></span>` : ''}
-   <form class="send" id="send">
-    ${puzzle ? `<div class="tag">${puzzle.prompt ?? 'What did you find?'}</div>` : ''}
-    <div class="flex wrap">${puzzle?.answerField?.(inputs.box) ?? inputs.box('guess', 'Answer', placeholder)}
-     <button>${escapeText(puzzle?.submitLabel ?? 'Submit')}</button></div>
-    <p id="message" class="msg" role="status"></p>
-   </form>
-  </section>`
-    const feedback = () =>
-      app.querySelector('[aria-invalid]')
-        ? 'Revisit the marked entries.'
-        : 'Some pieces are missing or out of place.'
-    if (puzzle && $('check'))
-      $('check').onclick = () => {
-        $('status').textContent = puzzle.verify()
-          ? 'All the pieces fit.'
-          : feedback()
-      }
-    app.oninput = (event) => {
-      const key = event.target.dataset.field
-      if (!key) return
-      progress[key] = event.target.value
-      if (key !== 'guess') {
-        for (const field of app.querySelectorAll('[aria-invalid]'))
-          field.removeAttribute('aria-invalid')
-        puzzle?.onInput?.()
-      }
-      changed()
-    }
-    $('send').onsubmit = (event) => {
-      event.preventDefault()
-      if (puzzle && !puzzle.verify()) {
-        $('message').textContent =
-          'Finish the puzzle above first. ' + feedback()
-        return
-      }
-      if (clean(progress.guess) !== clean(answer)) {
-        $('message').textContent = puzzle
-          ? 'Your work checks out. Try reading it another way.'
-          : 'Try again.'
-        return
-      }
-      finishPuzzle()
-    }
-    puzzle?.setup?.()
-    if (id === 5) {
+    if (workday) {
+      const day = nineToFive({
+        progress,
+        changed: saveRound,
+        answer,
+        onLogout: () => returnHome([id]),
+      })
+      app.innerHTML = `${header()}<div class="desk">${day.work}</div>`
       const skip =
         $('workday-preview')?.content.firstElementChild.cloneNode(true)
       if (skip) {
+        if (preview) skip.textContent = 'Back to game'
+        skip.onclick = () =>
+          render(preview ? {} : { preview: solvedMeetings() })
         app.querySelector('nav .tag').replaceWith(skip)
-        if (preview) {
-          skip.textContent = 'Back to game'
-          skip.onclick = () => render()
-          puzzle.focusPassword()
-        } else {
-          skip.onclick = () => render({ preview: solvedMeetings() })
-        }
       }
+      day.setup()
+      return
     }
-    if (progress.done) freeze()
+    if (table) {
+      // Only load the word list and build the move index for this puzzle.
+      app.innerHTML = `${header()}<div class="desk" id="table-desk">Loading board…</div>`
+      const desk = $('table-desk')
+      let acrossTheTable
+      try {
+        const module = await import('./puzzles/across-the-table.js')
+        acrossTheTable = module.default
+      } catch {
+        desk.textContent = 'The board couldn’t load. Refresh to try again.'
+        return
+      }
+      if (!desk.isConnected) return
+      const game = acrossTheTable({
+        progress,
+        changed: saveRound,
+        finishPuzzle,
+      })
+      desk.insertAdjacentHTML(
+        'beforebegin',
+        `<p class="intro">${game.intro}</p>`,
+      )
+      desk.innerHTML = game.work
+      game.setup()
+      endingPreview(() => ({ done: true }))
+      return
+    }
+
+    // The remaining clue has a single text answer.
+    app.className = 'clue-page'
+    app.innerHTML = `${header()}
+  <section id="actions" ${progress.done ? 'hidden' : ''}>
+   <form class="send" id="send">
+    <div class="flex wrap">${fields(progress).box('guess', 'Answer', 'Your answer')}
+     <button>Submit</button></div>
+    <p id="message" class="msg" role="status"></p>
+   </form>
+  </section>`
+    app.oninput = (event) => {
+      if (event.target.dataset.field !== 'guess') return
+      progress.guess = event.target.value
+      $('message').textContent = ''
+      saveRound()
+    }
+    $('send').onsubmit = (event) => {
+      event.preventDefault()
+      if (clean(progress.guess) === clean(answer)) finishPuzzle()
+      else $('message').textContent = 'Try again.'
+    }
   }
 
   // The password is checked on the server. Never save it with the puzzle inputs.
@@ -450,7 +429,19 @@ function initCalendar() {
     },
     { once: true },
   )
-  render()
+  // Use the existing disposable preview round to review the new 10 AM
+  // exercise even if this browser has already finished the original call.
+  if (
+    $('workday-preview') &&
+    location.hash === '#tile-5' &&
+    new URLSearchParams(location.search).get('preview') === 'winston'
+  ) {
+    const schedule = solvedMeetings().schedule.map((id) =>
+      id === 'chess' ? id : null,
+    )
+    render({ preview: { schedule } })
+    app.querySelector('.appointment[data-guest="chess"] + .start-call').click()
+  } else render()
 }
 
 // The shared layout can restore this page without reloading its modules.

@@ -18,6 +18,7 @@ import {
   tray,
   homeSlots,
   relocate,
+  misplacedTiles,
   score,
 } from './table-game.js'
 
@@ -86,6 +87,7 @@ const work = `<div id="word-table">
   </details>
 </div>
 <details class="table-help"><summary>How to play</summary>
+<p>To beat Sarah, finish ahead on points with the right eight letters on the marked squares, in any order.</p>
 <p>Drag tiles or tap a tile and its destination. Swap two loose letters, slide them along your rack, or tap a loose board tile twice to take it back. Recall returns your loose tiles.</p>
 <p>With a keyboard, focus a square, choose a direction with the arrow keys and type your tiles. Skip letters already on the board. Backspace undoes a change.</p>
 <p>Connect your tiles to an existing word in one straight line. A sweep uses all seven tiles for 40 extra points. 2L doubles a new letter and 3L triples it. 2W and 3W multiply each new word on that square. A letter in two words scores twice.</p>
@@ -96,10 +98,12 @@ const work = `<div id="word-table">
 const checked = new Map()
 async function valid(word) {
   if (known.has(word)) return true
+  if (word.length === 2) return false // All 107 playable pairs are in known.
   if (checked.has(word)) return checked.get(word)
   const response = await fetch(
     '/secret/s3/calendar/word?word=' + encodeURIComponent(word),
-    { signal: AbortSignal.timeout(9000) },
+    // Leave time for the round trip around the server's 15-second lookup.
+    { signal: AbortSignal.timeout(18_000) },
   )
   if (!response.ok) throw Error('Lookup unavailable')
   const result = await response.json()
@@ -136,7 +140,7 @@ function restore(progress) {
   return fresh
 }
 
-export default function acrossTheTable({ progress, changed }) {
+export default function acrossTheTable({ progress, changed, finishPuzzle }) {
   let game = restore(progress)
   let turn = game.log.length
   let slots = progress.slots
@@ -169,7 +173,7 @@ export default function acrossTheTable({ progress, changed }) {
   }
 
   const won = () => !busy && hasWon(game)
-  function draw(message = '') {
+  function draw() {
     const { board, scores, log, racks } = game
     const done = finished(game)
     const active = !done && !busy
@@ -177,6 +181,8 @@ export default function acrossTheTable({ progress, changed }) {
     const details = log[reviewing]
     const last = log.at(-1)
     const value = placed.size ? score(board, placed) : null
+    const misplaced =
+      placed.size && !value ? misplacedTiles(board, placed) : null
 
     $('upper-score').textContent = scores[1]
     $('lower-score').textContent = scores[0]
@@ -206,9 +212,11 @@ export default function acrossTheTable({ progress, changed }) {
       const letter = fixed || loose
       const bonus = premium.get(p)
       const mark = marks.indexOf(p)
+      const invalid = misplaced?.has(p)
       if (bonus) cell.dataset.bonus = bonus
       cell.className = [
         fixed ? 'locked' : loose && active ? 'loose' : bonus ? 'bonus' : '',
+        invalid ? 'misplaced' : '',
         owners.get(p) || '',
         selected === p ? 'chosen' : '',
         (details || last)?.fresh.has(p) ? 'recent' : '',
@@ -224,6 +232,7 @@ export default function acrossTheTable({ progress, changed }) {
             ? letter + ' ' + valueAt(p, letter) + ' points'
             : bonus || 'empty',
           fixed ? 'fixed' : '',
+          invalid ? 'invalid placement' : '',
           mark >= 0 ? 'marked' : '',
         ]
           .filter(Boolean)
@@ -269,21 +278,24 @@ export default function acrossTheTable({ progress, changed }) {
     $('mix').disabled = !active || slots.length - placed.size < 2
     $('recall').disabled = !active || !placed.size
     $('undo-tile').disabled = !active || !undo.length
-    $('play-word').disabled = !active || !value
+    $('play-word').disabled = !active || !placed.size
     $('play-word').textContent = value ? 'Play · ' + value.total : 'Play'
     $('pass-turn').hidden = done
     $('pass-turn').disabled = busy
     $('rematch').disabled = busy
-    $('rematch').hidden = progress.done
+    $('rematch').hidden = won()
     table.classList.toggle('complete', done)
     const status = $('table-msg')
-    if (message) status.textContent = message
-    else if (won())
+    if (won()) {
       status.textContent = 'You won by ' + (scores[0] - scores[1]) + '.'
+      if (!progress.done) finishPuzzle()
+    } else if (done && scores[0] > scores[1])
+      status.textContent =
+        'Sarah wins on the marked squares. Try the same draw again.'
     else if (done)
       status.textContent =
         (scores[0] === scores[1]
-          ? 'A tie.'
+          ? 'Tied on points. Sarah wins the tiebreak.'
           : 'Sarah wins by ' + (scores[1] - scores[0]) + '.') +
         ' Try the same draw again.'
     else if (busy) status.textContent = 'Sarah is playing…'
@@ -291,17 +303,13 @@ export default function acrossTheTable({ progress, changed }) {
       status.textContent =
         value.words.map((w) => w.word + ' ' + w.value).join(' · ') +
         (placed.size === 7 ? ' · Sweep 40' : '')
-    else if (placed.size)
-      status.textContent =
-        'Connect your tiles to the board in one unbroken line.'
+    else if (placed.size) status.textContent = ''
     else
       status.textContent = last
         ? last === pass
           ? 'Sarah passed.'
           : `Sarah played ${last.word} (+${last.total}).`
         : ''
-    $('actions').hidden = !won() || progress.done
-    $('check').hidden = true
   }
 
   function change(next, remember = true) {
@@ -350,16 +358,20 @@ export default function acrossTheTable({ progress, changed }) {
 
   async function play(skip = false) {
     if (busy || finished(game)) return
+    const message = $('table-msg')
     const move = skip ? pass : score(game.board, draft())
-    if (!move) return
+    if (!move) {
+      message.textContent =
+        'Placed tiles should be connected to an existing tile on the board.'
+      return
+    }
     busy = true
     table.inert = true
-    const message = $('table-msg')
     message.textContent = 'Checking…'
     try {
       for (const { word } of move.words) {
         if (!(await valid(word))) {
-          message.textContent = word + ' isn’t playable. Try again.'
+          message.textContent = 'Word invalid.'
           return
         }
       }
@@ -438,8 +450,6 @@ export default function acrossTheTable({ progress, changed }) {
       undo.length = 0
       selected = reviewing = null
       slots = homeSlots().slice(0, game.racks[0].length)
-      progress.guess = ''
-      $('send').querySelector('input').value = ''
       zoom(false)
       save()
       draw()
@@ -504,8 +514,7 @@ export default function acrossTheTable({ progress, changed }) {
     draw()
   }
   return {
-    intro: "Let's run it back :)",
-    rules: '',
+    intro: "I've studied a bit in advance. Let's run it back :)",
     work,
     setup,
     verify: won,

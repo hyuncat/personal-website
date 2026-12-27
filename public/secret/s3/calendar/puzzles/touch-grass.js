@@ -1,4 +1,47 @@
 import { $ } from '../ui.js'
+import { followSlide } from './sliding-blocks.js'
+
+// Each position is row * 8 + column. The two extra columns prevent wrapping.
+export const start = [2, 25, 27, 33, 35, 50]
+const pieces = [
+  { name: 'Jeff', layer: 7, cells: [0, 1, 8, 9], outline: 'M0 0H2V2H0Z' },
+  { name: 'Sofa', layer: 4, cells: [0, 1, 9], outline: 'M0 0H2V2H1V1H0Z' },
+  {
+    name: 'Bathroom',
+    layer: 6,
+    cells: [0, 1, 8],
+    outline: 'M0 0H2V1H1V2H0Z',
+  },
+  { name: 'Kitchen', layer: 5, cells: [0, 8, 9], outline: 'M0 0H1V1H2V2H0Z' },
+  { name: 'Desk', layer: 3, cells: [1, 8, 9], outline: 'M1 0H2V2H0V1H1Z' },
+  { name: 'Boxes', layer: 8, cells: [0, 1], outline: 'M0 0H2V1H0Z' },
+]
+const freeJeff = { cells: [0, 8], outline: 'M0 0H1V2H0Z' }
+const x = (p) => p % 8,
+  y = (p) => Math.floor(p / 8)
+// The 2×2 lawn starts at 50. At 42 Jeff is still halfway inside.
+export const outside = (positions) => positions[0] === 50
+const legalCell = (p) =>
+  p >= 0 &&
+  p < 64 &&
+  x(p) < 6 &&
+  ((x(p) >= 2 && x(p) <= 3) ||
+    y(p) === 2 ||
+    y(p) === 3 ||
+    ((y(p) === 4 || y(p) === 5) && x(p) >= 1 && x(p) <= 4))
+
+export function slide(positions, i, free = false) {
+  const cells = (j) => (free && j === 0 ? freeJeff : pieces[j]).cells
+  const occupied = new Set()
+  for (const [j, pos] of positions.entries())
+    if (i !== j) {
+      for (const d of cells(j)) occupied.add(pos + d)
+    }
+  const canStep = (from, to) =>
+    Math.abs(x(to) - x(from)) + Math.abs(y(to) - y(from)) === 1 &&
+    cells(i).every((d) => legalCell(to + d) && !occupied.has(to + d))
+  return { canStep }
+}
 
 export default function touchGrass({
   app,
@@ -7,8 +50,7 @@ export default function touchGrass({
   save,
   finishPuzzle,
 }) {
-  // All layers use the same 547 × 680 artboard. Each position is row * 8 + column.
-  // The two extra columns keep horizontal moves from wrapping around the board.
+  // All layers use the same 547 × 680 artboard.
   const layers = [
     'yard',
     'floor',
@@ -23,30 +65,6 @@ export default function touchGrass({
     top = 76,
     dx = 66,
     dy = 65.5
-  const start = [2, 25, 27, 33, 35, 50]
-  const pieces = [
-    { name: 'Jeff', layer: 7, cells: [0, 1, 8, 9], outline: 'M0 0H2V2H0Z' },
-    { name: 'Sofa', layer: 4, cells: [0, 1, 9], outline: 'M0 0H2V2H1V1H0Z' },
-    {
-      name: 'Bathroom',
-      layer: 6,
-      cells: [0, 1, 8],
-      outline: 'M0 0H2V1H1V2H0Z',
-    },
-    { name: 'Kitchen', layer: 5, cells: [0, 8, 9], outline: 'M0 0H1V1H2V2H0Z' },
-    { name: 'Desk', layer: 3, cells: [1, 8, 9], outline: 'M1 0H2V2H0V1H1Z' },
-    { name: 'Boxes', layer: 8, cells: [0, 1], outline: 'M0 0H2V1H0Z' },
-  ]
-  const x = (p) => p % 8,
-    y = (p) => Math.floor(p / 8)
-  const legalCell = (p) =>
-    p >= 0 &&
-    p < 64 &&
-    x(p) < 6 &&
-    ((x(p) >= 2 && x(p) <= 3) ||
-      y(p) === 2 ||
-      y(p) === 3 ||
-      ((y(p) === 4 || y(p) === 5) && x(p) >= 1 && x(p) <= 4))
   const image = (layer, offsetX = 0, offsetY = 0) =>
     `<image href="/secret/s3/calendar/art/${layers[layer - 1]}.png" x="${-offsetX}" y="${-offsetY}" width="547" height="680" pointer-events="none" aria-hidden="true"/>`
   // Draw just outside the original alpha mask. The logical tiles below
@@ -61,13 +79,22 @@ export default function touchGrass({
   <feComposite in="cream" in2="edge" operator="in" result="trim"/>
   <feMerge><feMergeNode in="trim"/><feMergeNode in="SourceGraphic"/></feMerge>
  </filter>`
+  // Wipe the actual dashed hover outline, following its rounded corners.
+  const box =
+    'width="132" height="131" rx="9" fill="none" pointer-events="none"'
+  const boundary = `
+    <mask id="jeff-mask" maskUnits="userSpaceOnUse" x="-8" y="-8" width="148" height="147">
+      <rect ${box} class="jeff-wipe" pathLength="100" stroke="white" stroke-width="14" stroke-dasharray="100 100"/>
+    </mask>
+    <rect ${box} class="jeff-bounds" mask="url(#jeff-mask)" vector-effect="non-scaling-stroke"/>
+    <rect ${box} class="jeff-tip" pathLength="100" stroke-dasharray="0.1 99.9"/>`
   const group = (piece, i) => {
     const px = left + dx * x(start[i]),
       py = top + dy * y(start[i])
     return `<g class="room-piece" role="button" tabindex="0" aria-label="${piece.name}" aria-describedby="room-help" data-piece="${i}" transform="translate(${px} ${py})">
     <g class="cutout">${image(piece.layer, px, py)}</g>
     <path class="footprint" d="${piece.outline}" transform="scale(${dx} ${dy})" vector-effect="non-scaling-stroke"/>
-    ${i === 0 ? '<rect class="jeff-bounds" width="132" height="131" rx="9" fill="none" pointer-events="none" vector-effect="non-scaling-stroke"/>' : ''}
+    ${i === 0 ? boundary : ''}
   </g>`
   }
   const icon = (d) =>
@@ -91,7 +118,11 @@ export default function touchGrass({
     nodes = [...yard.querySelectorAll('.room-piece')]
   const moves = (progress.moves ??= [])
   const here = () => moves.at(-1) || start
-  const won = () => here()[0] === 50
+  // The calendar stays solved on restart. Jeff's size belongs to this run.
+  let finishMove = progress.done ? moves.findIndex(outside) + 1 : 0
+  const cutout = nodes[0].querySelector('.cutout')
+  const footprint = nodes[0].querySelector('.footprint')
+  let hop = null
   let drag = null
   function place(i, pos, fx = 0, fy = 0) {
     nodes[i].setAttribute(
@@ -99,39 +130,56 @@ export default function touchGrass({
       `translate(${left + dx * (x(pos) + fx)} ${top + dy * (y(pos) + fy)})`,
     )
   }
+  function celebrate() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    hop = cutout.animate(
+      [
+        { transform: 'translate(0, 0)' },
+        { transform: `translate(${-dx / 4}px, -13px)` },
+        { transform: `translate(${-dx / 2}px, 0)` },
+      ],
+      { duration: 370, delay: 1200, easing: 'ease-in-out', fill: 'backwards' },
+    )
+    hop.onfinish = () => {
+      hop = null
+      update()
+    }
+  }
   function update() {
-    const finished = won()
+    const arrived = !finishMove && outside(here())
+    if (arrived) {
+      finishMove = moves.length
+      celebrate()
+    }
+    const free = finishMove > 0
+    yard.classList.toggle('reached', free)
+    yard.classList.toggle('leaving', Boolean(hop))
+    // Center the artwork over the left column of the former two-column box.
+    cutout.setAttribute('transform', `translate(${free ? -dx / 2 : 0} 0)`)
+    footprint.setAttribute('d', free ? freeJeff.outline : pieces[0].outline)
     nodes.forEach((node, i) => {
       place(i, here()[i])
       node.setAttribute(
         'aria-label',
         `${pieces[i].name}, row ${1 + y(here()[i])}, column ${1 + x(here()[i])}`,
       )
-      node.setAttribute('tabindex', finished ? '-1' : '0')
-      node.setAttribute('aria-disabled', String(finished))
+      node.setAttribute('tabindex', hop ? '-1' : '0')
+      node.setAttribute('aria-disabled', String(Boolean(hop)))
       node.classList.remove('held')
     })
-    yard.classList.toggle('reached', finished)
     $('moves').textContent = moves.length
-    $('undoMove').disabled = !moves.length
-    $('undoMove').hidden = finished
-    $('room-help').hidden = finished
-    if (finished) {
+    $('undoMove').disabled = moves.length <= finishMove
+    $('restartRoom').disabled = Boolean(hop)
+    if (arrived) {
       $('room-live').textContent =
-        'Puzzle solved in ' + moves.length + ' moves.'
+        `Puzzle solved in ${moves.length} moves. Jeff is now one square wide and two tall.`
       finishPuzzle()
     }
   }
   function begin(i, id) {
-    if (drag || won()) return
-    const occupied = new Set()
-    for (const [j, pos] of here().entries())
-      if (i !== j) {
-        for (const d of pieces[j].cells) occupied.add(pos + d)
-      }
-    const fits = (pos) =>
-      pieces[i].cells.every((d) => legalCell(pos + d) && !occupied.has(pos + d))
-    drag = { i, id, pos: here()[i], fits }
+    if (drag || hop) return
+    const pos = here()[i]
+    drag = { i, id, pos, start: pos, move: slide(here(), i, finishMove > 0) }
     nodes[i].classList.add('held')
   }
   function finish(keep) {
@@ -147,37 +195,19 @@ export default function touchGrass({
     }
     update()
   }
-  // Follow the pointer through adjacent legal cells. Stay on the wall when
-  // the pointer strays across it, and allow a turn without lifting the piece.
-  function follow(e) {
+  function follow(e, dropping = false) {
     if (!drag || drag.id !== e.pointerId) return
-    const { i, fits } = drag
-    const tx = x(here()[i]) + (e.clientX - drag.x) / drag.w
-    const ty = y(here()[i]) + (e.clientY - drag.y) / drag.h
-    let fx = 0,
-      fy = 0
-    for (let n = 0; n < 16; n++) {
-      const a = tx - x(drag.pos),
-        b = ty - y(drag.pos)
-      const horiz = [Math.sign(a), a, 0],
-        vert = [Math.sign(b) * 8, 0, b]
-      const options = Math.abs(a) >= Math.abs(b) ? [horiz, vert] : [vert, horiz]
-      const step = options.find(([off]) => off !== 0 && fits(drag.pos + off))
-      if (!step) break
-      if (Math.max(Math.abs(step[1]), Math.abs(step[2])) <= 0.5) {
-        fx = step[1]
-        fy = step[2]
-        break
-      }
-      drag.pos += step[0]
-    }
-    place(i, drag.pos, fx, fy)
+    const tx = x(drag.start) + (e.clientX - drag.x) / drag.w
+    const ty = y(drag.start) + (e.clientY - drag.y) / drag.h
+    const { path, fx, fy } = followSlide(drag, 8, tx, ty, dropping)
+    drag.pos = path.at(-1) ?? drag.pos
+    if (!dropping) place(drag.i, drag.pos, fx, fy)
   }
   yard.onpointerdown = (e) => {
     const node = e.target.closest('[data-piece]')
-    if (!node || e.button !== 0 || !e.isPrimary || won()) return
+    if (!node || e.button !== 0 || !e.isPrimary || hop) return
     if (drag && drag.id == null) finish(true)
-    if (drag || won()) return
+    if (drag || hop) return
     e.preventDefault()
     node.focus({ preventScroll: true })
     const bounds = yard.getBoundingClientRect()
@@ -198,7 +228,7 @@ export default function touchGrass({
   }
   yard.onpointerup = (e) => {
     if (drag && drag.id === e.pointerId) {
-      follow(e)
+      follow(e, true)
       finish(true)
     }
   }
@@ -211,7 +241,7 @@ export default function touchGrass({
       finish(false)
       return
     }
-    if (won() || drag?.id != null || !e.target.matches('[data-piece]')) return
+    if (hop || drag?.id != null || !e.target.matches('[data-piece]')) return
     const i = +e.target.dataset.piece
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault()
@@ -226,7 +256,7 @@ export default function touchGrass({
     e.preventDefault()
     const oneStep = !drag
     if (oneStep) begin(i, null)
-    if (drag.fits(drag.pos + step)) {
+    if (drag.move.canStep(drag.pos, drag.pos + step)) {
       drag.pos += step
       place(i, drag.pos)
       $('room-live').textContent =
@@ -243,6 +273,7 @@ export default function touchGrass({
   }
   $('undoMove').onclick = () => {
     finish(false)
+    if (moves.length <= finishMove) return
     moves.pop()
     save()
     update()
@@ -250,8 +281,10 @@ export default function touchGrass({
   $('restartRoom').onclick = () => {
     finish(false)
     moves.length = 0
+    finishMove = 0
     save()
     update()
   }
   update()
+  return () => hop?.cancel()
 }

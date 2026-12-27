@@ -26,6 +26,7 @@ export function captionHistory(clue) {
     <p>...get that? Okay I'll spell it ag...</p>
     ${spelling('D E R O', 'I E C K')}
     <p class="caption-followup" aria-live="polite" aria-atomic="true">...Jeff? ...Am I froz... or are you thinki...?</p>
+    <p class="chat-reply" role="status"></p>
   </div>`
 }
 

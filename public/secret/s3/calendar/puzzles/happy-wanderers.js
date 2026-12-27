@@ -23,6 +23,31 @@ const row = (i) => Math.floor(i / columns)
 const adjacent = (a, b) =>
   Math.abs((a % columns) - (b % columns)) + Math.abs(row(a) - row(b)) === 1
 
+// Fast swipes can skip a few samples. Fill straight runs, but never guess a
+// turn or cut through an older part of the walk. Retracing a step undoes it.
+export function traceWalk(route, cell) {
+  const from = route.at(-1)
+  if (
+    !Number.isInteger(cell) ||
+    cell < 0 ||
+    cell >= path.length ||
+    cell === from
+  )
+    return
+  if (from == null) {
+    route.push(cell)
+    return
+  }
+  if (row(from) !== row(cell) && from % columns !== cell % columns) return
+  const step = Math.sign(cell - from) * (row(from) === row(cell) ? 1 : columns)
+  while (route.at(-1) !== cell) {
+    const next = route.at(-1) + step
+    if (next === route.at(-2)) route.pop()
+    else if (route.includes(next)) break
+    else route.push(next)
+  }
+}
+
 export default function happyWanderers({
   app,
   progress,
@@ -133,7 +158,67 @@ export default function happyWanderers({
     draw()
     save()
   }
+  let drag = null
+  let dragged = false
+  city.onpointerdown = (event) => {
+    const b = event.target.closest('button')
+    if (!b || b.disabled || drag || !event.isPrimary || event.button !== 0)
+      return
+    dragged = false
+    const cell = Number(b.dataset.cell)
+    const last = route.at(-1)
+    if (
+      last != null &&
+      cell !== last &&
+      (route.includes(cell) || !adjacent(last, cell))
+    )
+      return
+    drag = {
+      id: event.pointerId,
+      cell,
+      before: route.slice(),
+      bounds: city.getBoundingClientRect(),
+    }
+    b.setPointerCapture(event.pointerId)
+  }
+  function follow({ clientX, clientY }) {
+    const { left, top, width, height } = drag.bounds
+    const x = Math.floor(((clientX - left) * columns) / width)
+    const y = Math.floor(((clientY - top) * grid.length) / (height * columns))
+    if (x < 0 || x >= columns || y < 0 || y * columns >= grid.length) return
+    const cell = y * columns + x
+    if (cell === drag.cell) return
+    if (!dragged) {
+      dragged = true
+      city.classList.add('dragging')
+      traceWalk(route, drag.cell)
+    }
+    drag.cell = cell
+    traceWalk(route, cell)
+  }
+  city.onpointermove = (event) => {
+    if (event.pointerId !== drag?.id) return
+    const last = route.at(-1)
+    for (const sample of event.getCoalescedEvents?.() ?? []) follow(sample)
+    follow(event)
+    if (route.at(-1) !== last) draw()
+  }
+  function endDrag(event) {
+    if (event.pointerId !== drag?.id) return
+    const released = event.type === 'pointerup'
+    if (released) follow(event)
+    if (dragged) {
+      city.classList.remove('dragging')
+      if (released) save()
+      else route.splice(0, route.length, ...drag.before)
+      draw()
+    }
+    drag = null
+  }
+  city.onpointerup = city.onpointercancel = city.onlostpointercapture = endDrag
   city.onclick = (event) => {
+    // Pointer capture sends a click to the starting button even after a drag.
+    if (dragged && event.detail) return
     const b = event.target.closest('button')
     if (!b || b.disabled) return
     const cell = Number(b.dataset.cell)
@@ -152,7 +237,7 @@ export default function happyWanderers({
     const solved = progress.done
     dialog.onclose = () => {
       const target =
-        !solved && progress.done ? app.querySelector('#found a') : butterfly
+        !solved && progress.done ? app.querySelector('nav a') : butterfly
       target?.focus({ preventScroll: true })
     }
     dialog.showModal()

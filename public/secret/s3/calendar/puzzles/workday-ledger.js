@@ -34,12 +34,11 @@ export function jonSettled(entries = []) {
   return jon.every((amount, i) => Number(entries[i]) === amount)
 }
 
-export function connectLedger(call, meeting, progress, changed) {
+export function connectLedger(call, progress, changed, setReady, completed) {
   const table = call.querySelector('.ledger')
   if (!table) return
   const inputs = [...table.querySelectorAll('input')]
   const balances = table.querySelectorAll('.balance')
-  const followUp = call.querySelector('.chat-followup')
   const reply = call.querySelector('#call-answer')
   const feedback = call.querySelector('#call-feedback')
   const pattern = reply.placeholder
@@ -51,14 +50,16 @@ export function connectLedger(call, meeting, progress, changed) {
     balances.forEach((cell, i) => {
       cell.textContent = shares[i] ?? ''
     })
-    followUp.textContent = ready ? meeting.followUp : ''
+    setReady(ready)
     reply.placeholder = ready ? pattern : 'Reply to Rod'
     feedback.textContent =
       !ready && entries.every(Boolean) ? 'Check Jon’s column.' : ''
   }
 
+  const savedEntries =
+    completed && !jonSettled(progress.rehearsal) ? jon : progress.rehearsal
   const entries = inputs.map((input, i) => {
-    const saved = progress.rehearsal?.[i] ?? ''
+    const saved = savedEntries?.[i] ?? ''
     input.value = /^\d{1,2}$/.test(saved) ? saved : ''
     input.oninput = () => {
       input.value = input.value.replace(/\D/g, '')

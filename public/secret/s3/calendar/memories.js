@@ -3,7 +3,7 @@ export const memories = {
   1: {
     title: 'Over-under',
     answer: 'WILL FORTE',
-    note: 'Thanks for helping me cool my head then.',
+    note: 'Thanks for helping me cool my head then!',
     clue: "One's strong suit to a testament",
   },
   2: {
@@ -31,7 +31,6 @@ export const memories = {
     title: 'Nine-to-five',
     answer: 'EMPATHY',
     clue: 'Your calendar glitched... who were you supposed to meet today?',
-    note: 'I wish I’d asked sooner what the job search felt like from your side. I wanted you to see it from mine, too.',
   },
   6: {
     title: 'Happy wanderers',
@@ -46,7 +45,6 @@ export const memories = {
   8: {
     title: 'Across the table',
     answer: 'DISTANCE',
-    note: 'Playing Terraria a whole country apart, I felt like you were right next to me. Sometimes, sitting across the table from you, I missed you.',
   },
   9: {
     title: 'Fun little drink',

@@ -1,4 +1,5 @@
 import { $ } from '../ui.js'
+import { followSlide } from './sliding-blocks.js'
 import {
   apartment,
   cameraThought,
@@ -19,7 +20,6 @@ import {
   objectives,
   pieces,
   returnHome,
-  rows,
   slide,
   toyAtReach,
   toys,
@@ -348,7 +348,8 @@ export default function irina({ app, progress, header, save, finishPuzzle }) {
     stopEffects()
     hover = -1
     const state = here()
-    drag = { i, id, pos: state.positions[i], move: slide(state, i) }
+    const start = state.positions[i]
+    drag = { i, id, start, pos: start, move: slide(state, i) }
     nodes[i].classList.add('held')
   }
   function position(fx = 0, fy = 0) {
@@ -404,15 +405,12 @@ export default function irina({ app, progress, header, save, finishPuzzle }) {
     tick()
   }
 
-  // As in Touch grass, track fractional offsets along the free axis and follow
-  // each turn before a pointer-up commits the entire drag as a single move.
-  function follow(e) {
+  function follow(e, dropping = false) {
     if (!drag || drag.id !== e.pointerId) return
-    const { i, move, w, h } = drag
+    const { i, start, w, h } = drag
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y
     if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true
-    const start = here().positions[i]
     const tx = x(start) + dx / w,
       ty = y(start) + dy / h
     if (i === 0)
@@ -420,29 +418,18 @@ export default function irina({ app, progress, header, save, finishPuzzle }) {
         here().positions,
         Math.round(ty) * columns + Math.round(tx),
       )
-    for (let n = 0; n < columns + rows; n++) {
-      const a = tx - x(drag.pos),
-        b = ty - y(drag.pos)
-      const horizontal = [Math.sign(a), a, 0],
-        vertical = [Math.sign(b) * columns, 0, b]
-      const options =
-        Math.abs(a) >= Math.abs(b)
-          ? [horizontal, vertical]
-          : [vertical, horizontal]
-      const step = options.find(
-        ([off]) => off && move.canStep(drag.pos, drag.pos + off),
-      )
-      if (!step) {
-        position()
-        return
-      }
-      if (Math.max(Math.abs(step[1]), Math.abs(step[2])) <= 0.5) {
-        position(step[1], step[2])
-        return
-      }
-      advance(drag.pos + step[0])
+    const { path, fx, fy } = followSlide(
+      drag,
+      columns,
+      tx,
+      ty,
+      dropping && drag.moved && drag.nudged === undefined,
+    )
+    for (const to of path) {
+      advance(to)
       if (!drag) return
     }
+    if (!dropping) position(fx, fy)
   }
   board.onpointerdown = (e) => {
     if (!e.isPrimary || e.button !== 0 || timer || signingOff()) return
@@ -496,7 +483,7 @@ export default function irina({ app, progress, header, save, finishPuzzle }) {
     follow(e)
   }
   board.onpointerup = (e) => {
-    follow(e)
+    follow(e, true)
     if (!drag || drag.id !== e.pointerId) return
     const { i, moved, k, path } = drag
     finish(true)
