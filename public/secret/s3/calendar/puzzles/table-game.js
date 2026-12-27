@@ -38,7 +38,7 @@ function line(text, start, step) {
 
 // These three blanks were assigned before the puzzle starts. Their letters
 // participate in words, but their value stays zero in every later crossing.
-export const blanks = new Set(['E9', 'A4', 'L9'].map(square))
+export const blanks = new Set(['K5', 'L9', 'B4'].map(square))
 export const valueAt = (p, ch) => (blanks.has(p) ? 0 : points[ch])
 
 // Score a proposed play, counting every new cross and applying a premium
@@ -143,7 +143,7 @@ export function hasWon(game) {
 }
 
 const plays = [
-  ['GRADINE', 'A7', 1, 'One step in a tier of seats.'],
+  ['ERUDITE', 'A7', 1, 'Having deep, wide-ranging knowledge.'],
   ['QI', 'E6', 1, 'Vital energy.'],
   [
     'EPIGONISM',
@@ -160,26 +160,27 @@ const plays = [
 
 // Reconstruct the opening from an empty board, alternating seats from Jeff.
 // Keep the history separate from the live scorecard. No seed scores or
-// premiums are carried over by hand.
+// premiums are carried over by hand. FAD and RAG give ERUDITE two more
+// crosses, and AXIALLY leaves no S hook on the triple word at O12.
 export const starter = new Map()
 const startingScores = [0, 0]
 export const opening = [
   ['AVE', 'H8', 1],
   ['TUBEROSE', 'J1', size],
-  ['AZURITE', 'E1', 1],
-  ['APHID', 'D9', 1],
-  ['HA', 'F9', size],
   ['RUGOSA', 'J5', 1],
-  ['ADO', 'E1', size],
-  ['PRO', 'C3', 1],
-  ['ORE', 'B10', 1],
-  ['AXILLAR', 'O5', size],
-  ['EF', 'N9', size],
-  ['PAST', 'C3', size],
-  ['AVA', 'A4', 1],
+  ['AXIALLY', 'O5', size],
+  ['AZURITE', 'E1', 1],
   ['NEWEL', 'K9', 1],
-  ['BOYOS', 'N1', size],
+  ['VOE', 'H4', 1],
+  ['APHID', 'D9', 1],
+  ['ABAS', 'E1', size],
+  ['ORG', 'B10', 1],
+  ['FERNS', 'A4', 1],
   ['COGWHEEL', 'L3', size],
+  ['COO', 'L3', 1],
+  ['FAD', 'A4', size],
+  ['RAG', 'D8', size],
+  ['HA', 'F9', size],
 ].map(([word, start, step], i) => {
   const move = placement(starter, { word, start, step })
   startingScores[i % 2] += move.total
@@ -190,7 +191,7 @@ export const opening = [
 export function startGame() {
   return {
     board: new Map(starter),
-    racks: ['AIRDGEN', 'LSIMYQJ'],
+    racks: ['IREDUET', 'LSIMYQJ'],
     scores: [...startingScores],
     // A single draw order. The groups show refills on the intended line.
     bag: 'OINPMGS' + 'HK' + 'TIETATE' + 'N' + 'NEDCITE' + 'EF',
@@ -243,7 +244,7 @@ const twos =
   'AA AB AD AE AG AH AI AL AM AN AR AS AT AW AX AY BA BE BI BO BY DA DE DO ED EF EH EL EM EN ER ES ET EW EX FA FE GI GO HA HE HI HM HO ID IF IN IS IT JO KA KI LA LI LO MA ME MI MM MO MU MY NA NE NO NU OD OE OF OH OI OK OM ON OP OR OS OW OX OY PA PE PI PO QI RE SH SI SO TA TE TI TO UH UM UN UP US UT WE WO XI XU YA YE YO ZA'
 const shortWords = (
   twos +
-  ' HIN HAJ KEEF JOY JAY JAM JOB JAR JET JIN HAY HAM HAS HIS HER SHE SHY SAY YES YAM HIM SKI SKY KEY KEN ELF FEW FEE FLY FLU LAY MAY MIL SIM SLIM SHIM MYTH SILK MILK AZURITES AXILLARS AXILLARY LAZURITE LAZURITES MAXILLARY'
+  ' HIN HAJ KEEF KEEFS JOY JAY JAM JOB JAR JET JIN HAY HAM HAS HIS HER SHE SHY SAY YES YAM HIM SKI SKY KEY KEN ELF FEW FEE FLY FLU LAY MAY MIL SIM SLIM SHIM MYTH SILK MILK AZURITES AXILLARS AXILLARY LAZURITE LAZURITES MAXILLARY'
 ).split(' ')
 // Cache the puzzle's NWL2023 spellings independently of the solution.
 // Editing a move or a hint must never make a new spelling legal.
@@ -381,16 +382,10 @@ export function opponent(game) {
     return defendLastTurn(game, [...close, pass, ...bigger], threats, gap)
   }
 
-  // Keep the lead within a sweep unless Jeff already has a bigger play.
-  // Build a little extra room before the last refill.
-  const late = bag.length <= 9
-  const cushion = Math.min(
-    54,
-    late ? Math.max(50, danger + 8) : Math.max(35, danger),
-  )
-  const preferred = preferShort(gap + cushion)
-  const ceiling = danger >= 70 ? Math.min(danger, 90) : 60
-  const close = options.filter((m) => m.total - gap <= ceiling).sort(preferred)
+  // Try to stay within a sweep, even when Jeff has just played one.
+  const buffer = 8
+  const preferred = preferShort(gap + Math.max(50, danger + buffer))
+  const close = options.filter((m) => m.total - gap <= 60).sort(preferred)
   if (!close.length) return gap < 0 ? pass : options.sort(preferred)[0]
 
   // Try to keep the last draw. Look ahead on a short list of candidates
@@ -409,9 +404,25 @@ export function opponent(game) {
     danger >= 60
       ? ongoing.filter((m) => !replay(after(board, m), threats[0])).slice(0, 4)
       : []
+  // Only widen the lead if none of the close replies covers his counter.
+  // Allow a little more room without jumping to a double triple-word play.
+  const fallback = options
+    .filter(
+      (m) =>
+        m.total - gap > 60 && m.total - gap <= 75 && m.fresh.size < bag.length,
+    )
+    .sort(preferred)
+    .slice(0, 3)
+  const strongest = ongoing.reduce((a, b) => (a.total >= b.total ? a : b))
+  const candidates = new Set([
+    ...blocks,
+    ...ongoing.slice(0, 6),
+    strongest,
+    ...fallback,
+  ])
   let best
   let bestMargin = -Infinity
-  for (const m of [...new Set([...blocks, ...ongoing])].slice(0, 8)) {
+  for (const m of candidates) {
     const replies = localMoves(after(board, m), racks[0])
     const counter = replies.reduce(
       (max, reply) => Math.max(max, reply.total),
@@ -422,9 +433,7 @@ export function opponent(game) {
       best = m
       bestMargin = margin
     }
-    // Early on Sarah has time to recover a small deficit. Near the end
-    // keep looking for a move that holds the lead after Jeff answers.
-    if (margin >= (late ? 8 : -12)) break
+    if (margin >= buffer) break
   }
   return best
 }

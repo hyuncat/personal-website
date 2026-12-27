@@ -34,7 +34,12 @@ import {
 } from '../functions/secret/s3/calendar/word.ts'
 
 function round(game, move = moves[game.log.length]) {
-  commit(game, move === pass ? pass : placement(game.board, move))
+  const play = move === pass ? pass : placement(game.board, move)
+  assert.ok(
+    play?.words.every(({ word }) => known.has(word)),
+    move.word,
+  )
+  commit(game, play)
   if (finished(game)) return
   const reply = opponent(game)
   assert.ok(reply.words.every(({ word }) => known.has(word)))
@@ -96,14 +101,20 @@ test('a legal deal reaches the puzzle from an empty board with all 100 tiles', (
   assert.deepEqual(racks, game.racks)
 })
 
-test('four sweeps win by one and the dots read in placement order', () => {
+test('taking the unique highest-scoring play each turn spells DISTANCE and wins', () => {
   const game = startGame()
   assert.equal(premium.size, 56)
   assert.ok(marks.every((p) => !game.board.has(p)))
   let read = ''
   for (const expected of ['DI', 'DIS', 'DISTAN', 'DISTANCE']) {
     assert.equal(hasWon(game), false)
-    round(game)
+    const [best, runnerUp] = localMoves(game.board, game.racks[0]).sort(
+      (a, b) => b.total - a.total,
+    )
+    assert.ok(best.total > runnerUp.total, `${best.word} ties ${runnerUp.word}`)
+    assert.deepEqual(best, placement(game.board, moves[game.log.length]))
+    commit(game, best)
+    commit(game, opponent(game))
     for (const play of game.log.slice(-2)) {
       for (const p of [...play.fresh.keys()].sort((a, b) => a - b))
         if (marks.includes(p)) read += game.board.get(p)
@@ -112,7 +123,7 @@ test('four sweeps win by one and the dots read in placement order', () => {
     assert.equal(read, expected)
     assert.equal(game.bag.length, [17, 9, 0, 0][game.log.length / 2 - 1])
   }
-  assert.deepEqual(game.scores, [371, 370])
+  assert.deepEqual(game.scores, [378, 376])
   assert.equal(hasWon(game), true)
   assert.equal(game.board.size, 96)
   assert.deepEqual(game.racks, ['', 'LSMY'])
@@ -123,7 +134,7 @@ test('four sweeps win by one and the dots read in placement order', () => {
   )
   assert.deepEqual(
     game.log.map((p) => p.total),
-    [60, 64, 74, 65, 60, 15, 76, 72],
+    [67, 64, 74, 65, 60, 15, 76, 72],
   )
   assert.deepEqual(
     game.log[1].words.map((w) => w.value),
@@ -160,9 +171,10 @@ test('Sarah takes the closest winning reply if KEEF would leave a wrong letter',
     commit(game, placement(game.board, move))
   game.board.set(square('D7'), 'A')
   const reply = opponent(game)
-  assert.equal(reply.total, 81)
+  assert.equal(reply.word, 'KEEFS')
+  assert.equal(reply.total, 75)
   commit(game, reply)
-  assert.deepEqual(game.scores, [371, 379])
+  assert.deepEqual(game.scores, [378, 379])
   assert.equal(hasWon(game), false)
 })
 
@@ -179,32 +191,66 @@ test('replaying the saved moves in a different drag order preserves the result',
   )
 })
 
-test('READING and GRADINE across get the same reply, without a 219-point penalty', () => {
-  for (const [step, total] of [
-    [1, 60],
-    [size, 81],
-  ]) {
-    const game = startGame()
-    round(game, { word: 'READING', start: 'A7', step })
-    assert.equal(game.log[0].total, total)
-    if (step === 1) {
-      const other = startGame()
-      round(other)
-      assert.deepEqual(game.log[1], other.log[1])
-      assert.equal(game.log[1].word, 'QI')
-      assert.equal(game.log[1].total, 64)
-      assert.deepEqual(game.racks, other.racks)
-    }
-    assert.ok(game.log[1].total < 90)
-    while (!finished(game)) round(game, pass)
-    assert.ok(game.scores[1] > game.scores[0])
+test('ERUDITE scores both crosses and leaves the R and E for later sweeps', () => {
+  const game = startGame()
+  round(game)
+  assert.deepEqual(game.log[0].words, [
+    { word: 'FADE', value: 8 },
+    { word: 'DRAG', value: 8 },
+    { word: 'ERUDITE', value: 11 },
+  ])
+  assert.equal(game.board.get(square('B7')), 'R')
+  assert.equal(game.board.get(square('G7')), 'E')
+  assert.equal(game.log[1].word, 'QI')
+})
+
+test('an alternate opening sweep gets a close game even with a 180-point reply available', () => {
+  const game = startGame()
+  // Recreate the former opening rack using the same 100 physical tiles.
+  let pool = game.bag + game.racks[0]
+  game.racks[0] = 'READING'
+  for (const letter of game.racks[0]) pool = pool.replace(letter, '')
+  assert.equal(pool.length, game.bag.length)
+  game.bag = pool
+  const sweep = placement(game.board, {
+    word: 'READING',
+    start: 'E11',
+    step: 1,
+  })
+  assert.equal(sweep.fresh.size, 7)
+  assert.equal(sweep.total, 62)
+  commit(game, sweep)
+  assert.ok(localMoves(game.board, game.racks[1]).some((m) => m.total === 180))
+  while (!finished(game)) {
+    commit(game, opponent(game))
+    const lead = game.scores[1] - game.scores[0]
+    assert.ok(lead > 0 && lead <= 60, `Sarah leads by ${lead}`)
+    if (finished(game)) break
+    const plays = localMoves(game.board, game.racks[0])
+    commit(game, plays.sort((a, b) => b.total - a.total)[0] ?? pass)
   }
+  assert.ok(game.scores[1] > game.scores[0])
+  assert.ok(game.scores[1] - game.scores[0] <= 10)
+  assert.equal(hasWon(game), false)
+})
+
+test('after ERUDITE and GIP, taking the best remaining scores still loses', () => {
+  const game = startGame()
+  round(game)
+  round(game, { word: 'GIP', start: 'F11', step: 1 })
+  while (!finished(game)) {
+    const plays = localMoves(game.board, game.racks[0])
+    commit(game, plays.sort((a, b) => b.total - a.total)[0] ?? pass)
+    if (!finished(game)) commit(game, opponent(game))
+  }
+  assert.ok(game.scores[1] > game.scores[0])
+  assert.equal(hasWon(game), false)
 })
 
 test('short plays use the same bag and four passes end play early', () => {
   const game = startGame()
-  round(game, { word: 'PASTA', start: 'C3', step: size })
-  assert.equal(game.racks[0], 'IRDGENO')
+  round(game, { word: 'FADE', start: 'A4', step: size })
+  assert.equal(game.racks[0], 'IRDUETO')
   assert.equal(game.bag.length, 25 - game.log[1].fresh.size)
   assert.equal(score(game.board, new Map([[square('C7'), 'A']])), null)
   assert.equal(score(game.board, new Map([[square('A15'), 'A']])), null)
@@ -228,25 +274,24 @@ test('short plays use the same bag and four passes end play early', () => {
   assert.equal(game.board.size + game.racks.join('').length + remaining, 100)
 })
 
-test('blocking MAXILLARY for 93 gets a competitive reply on the other edge', () => {
+test('the old shortcut on O12 no longer forms a playable cross', () => {
   const game = startGame()
   round(game)
-  round(game, { word: 'GIPONS', start: 'J12', step: 1 })
-  assert.equal(game.log[2].total, 93)
-  assert.equal(game.log[3].word, 'LAZURITE')
-  assert.equal(game.log[3].total, 57)
-  assert.equal(game.scores[1] - game.scores[0], 21)
-  assert.ok(game.log.every((m) => m.words.every((w) => known.has(w.word))))
+  const old = placement(game.board, { word: 'GIPONS', start: 'J12', step: 1 })
+  assert.equal(old.words[0].word, 'AXIALLYS')
+  assert.ok(!known.has(old.words[0].word))
+  round(game, { word: 'GIPONS', start: 'F11', step: 1 })
+  assert.equal(game.log[2].total, 37)
   assert.ok(game.scores[1] > game.scores[0])
 })
 
-test('Sarah keeps a one-point lead against a high-scoring READING game', () => {
+test('Sarah keeps a one-point lead after a high-scoring detour', () => {
   const game = startGame()
   for (const [word, start, step = 1] of [
-    ['READING', 'A7', size],
+    ['ERUDITE', 'A7'],
     ['AZURITES', 'E1'],
-    ['OPING', 'D12'],
-    ['DAME', 'E2'],
+    ['OPTING', 'E11'],
+    ['BAM', 'E2'],
   ]) {
     round(game, { word, start, step })
     assert.ok(game.scores[1] - game.scores[0] <= 60)
@@ -264,10 +309,10 @@ test('Sarah keeps a one-point lead against a high-scoring READING game', () => {
     commit(branch, opponent(branch))
     assert.ok(branch.scores[1] > branch.scores[0], threat.word)
   }
-  round(game, { word: 'KITTEN', start: 'B15', step: 1 })
+  round(game, { word: 'THEIN', start: 'A12', step: 1 })
   assert.ok(finished(game))
-  assert.deepEqual(game.scores, [343, 344])
-  assert.equal(game.log.at(-1).word, 'DOT')
+  assert.deepEqual(game.scores, [322, 323])
+  assert.equal(game.log.at(-1).word, 'LO')
   assert.equal(hasWon(game), false)
   assert.equal(game.board.size + game.racks.join('').length, 100)
 })
@@ -277,33 +322,32 @@ test('new tiles count once and reused letters half when comparing replies', () =
   for (const m of moves.slice(0, -1)) commit(game, placement(game.board, m))
   const keef = placement(game.board, moves.at(-1))
   const extension = placement(game.board, {
-    word: 'AXILLARS',
-    start: 'O5',
-    step: size,
+    word: 'AZURITES',
+    start: 'E1',
+    step: 1,
   })
   assert.equal(tileCost(keef), 3.5)
   assert.equal(tileCost(extension), 4.5)
   assert.equal(keef.total, 72)
-  assert.equal(extension.total, 51)
+  assert.equal(extension.total, 54)
 })
 
 test('Sarah prefers a compact win even when the winning scores differ', () => {
   const game = startGame()
   commit(game, pass)
   game.endAt = 2
-  game.scores[0] = game.scores[1] + 50
-  const extension = placement(game.board, {
-    word: 'AXILLARS',
-    start: 'O5',
+  game.scores[0] = game.scores[1] + 24
+  const longer = placement(game.board, {
+    word: 'SLIMY',
+    start: 'G7',
     step: size,
   })
-  assert.equal(extension.total, 51)
+  assert.equal(longer.total, 25)
   const reply = opponent(game)
-  assert.equal(reply.word, 'IS')
-  assert.equal(reply.total, 57)
-  // If IS would only tie, she must spend another tile to win.
-  game.scores[0] = game.scores[1] + 57
-  assert.ok(opponent(game).total > 57)
+  assert.equal(reply.word, 'MY')
+  assert.equal(reply.total, 26)
+  game.scores[0] = game.scores[1] + reply.total
+  assert.ok(opponent(game).total > reply.total)
 })
 
 test('every cached reply in the search fits the rack, scores normally and makes valid crosses', () => {
@@ -323,8 +367,8 @@ test('every cached reply in the search fits the rack, scores normally and makes 
       rack = rack.replace(letter, '')
     }
   }
-  assert.ok(options.some((m) => m.word === 'PIN' && m.fresh.has(square('F5'))))
-  assert.ok(options.some((m) => m.word === 'GIPONS' && m.total === 93))
+  assert.ok(options.some((m) => m.word === 'PIT' && m.fresh.has(square('F5'))))
+  assert.ok(options.some((m) => m.word === 'GIPONS' && m.total === 37))
 })
 
 test('when Jeff draws the last tile he also takes the last turn', () => {
@@ -361,16 +405,13 @@ test('dragging slides rack tiles, swaps loose tiles and keeps unique slots', () 
 
 test('misplaced letters clear as the draft connects and gaps close', () => {
   const { board } = startGame()
-  const draft = new Map([
-    [square('A7'), 'G'],
-    [square('B7'), 'R'],
-  ])
+  const draft = new Map([[square('B7'), 'R']])
   assert.deepEqual(misplacedTiles(board, draft), new Set(draft.keys()))
-  draft.set(square('C7'), 'A') // joins PAST at C6
+  draft.set(square('A7'), 'E') // joins FAD at A6
   assert.equal(misplacedTiles(board, draft).size, 0)
-  draft.set(square('E7'), 'I')
-  assert.deepEqual(misplacedTiles(board, draft), new Set([square('E7')]))
   draft.set(square('D7'), 'D')
+  assert.deepEqual(misplacedTiles(board, draft), new Set([square('D7')]))
+  draft.set(square('C7'), 'U')
   assert.equal(misplacedTiles(board, draft).size, 0)
   draft.set(square('B8'), 'N')
   assert.deepEqual(misplacedTiles(board, draft), new Set([square('B8')]))
@@ -386,7 +427,7 @@ test('a fixed letter can bridge loose tiles, but the board edge cannot', () => {
   assert.deepEqual(misplacedTiles(board, draft), new Set([square('A2')]))
 })
 
-function setupTable(t) {
+function setupTable(t, progress = {}) {
   const element = () => ({
     classList: { toggle() {} },
     addEventListener() {},
@@ -422,7 +463,6 @@ function setupTable(t) {
   table.isConnected = true
   const type = (pos, key) =>
     table.onkeydown({ target: cells[pos], key, preventDefault() {} })
-  const progress = {}
   const finishPuzzle = t.mock.fn(() => {
     progress.done = true
   })
@@ -434,16 +474,42 @@ function setupTable(t) {
   return { get, type, cells, play, status, lookup, finishPuzzle, setup }
 }
 
-test('PIN at F5 after GRADINE and QI plays for 11 without a network lookup', async (t) => {
-  const { get, type, play, lookup } = setupTable(t)
-  for (const [i, ch] of [...'GRADINE'].entries()) type(square('A7') + i, ch)
+test('an incompatible first move from the previous deal starts a fresh game', (t) => {
+  const old = [...'GRADINE'].map((ch, i) => [square('A7') + i, ch])
+  const { get, cells, lookup } = setupTable(t, { plays: [old] })
+  assert.equal(get('lower-score').textContent, startGame().scores[0])
+  assert.match(cells[square('C7')]['aria-label'], /empty/)
+  assert.equal(lookup.mock.callCount(), 0)
+})
+
+test('a saved NASPA-approved play resumes without another lookup', async (t) => {
+  const { get, type, play, lookup, setup } = setupTable(t)
+  lookup.mock.mockImplementation(async () =>
+    Response.json({ word: 'REDUB', valid: true }),
+  )
+  const game = startGame()
+  const redub = placement(game.board, {
+    word: 'REDUB',
+    start: 'A2',
+    step: 1,
+  })
+  for (const [pos, ch] of redub.fresh) type(pos, ch)
   await play.onclick()
-  assert.equal(get('upper-score').textContent, 218)
-  assert.equal(get('lower-score').textContent, 161)
+  setup()
+  assert.equal(get('lower-score').textContent, game.scores[0] + redub.total)
+  assert.equal(lookup.mock.callCount(), 1)
+})
+
+test('PIT at F5 after ERUDITE and QI plays for 11 without a network lookup', async (t) => {
+  const { get, type, play, lookup } = setupTable(t)
+  for (const [i, ch] of [...'ERUDITE'].entries()) type(square('A7') + i, ch)
+  await play.onclick()
+  assert.equal(get('upper-score').textContent, 224)
+  assert.equal(get('lower-score').textContent, 168)
   type(square('F5'), 'P')
   assert.equal(play.textContent, 'Play · 11')
   await play.onclick()
-  assert.equal(get('lower-score').textContent, 172)
+  assert.equal(get('lower-score').textContent, 179)
   assert.equal(lookup.mock.callCount(), 0)
 })
 
@@ -483,16 +549,16 @@ test('Dictionary checks common words and two-letter misses locally and remembers
 test('Play explains invalid drafts and finishes a win without another submission', async (t) => {
   const { get, type, cells, play, status, lookup, finishPuzzle, setup } =
     setupTable(t)
-  type(square('A7'), 'g')
+  type(square('B7'), 'i')
   assert.equal(play.disabled, false)
-  assert.match(cells[square('A7')].className, /misplaced/)
+  assert.match(cells[square('B7')].className, /misplaced/)
   await play.onclick()
   assert.equal(
     status.textContent,
     'Placed tiles should be connected to an existing tile on the board.',
   )
   assert.equal(lookup.mock.callCount(), 0)
-  type(square('B7'), 'i')
+  type(square('A7'), 'e')
   type(square('C7'), 'r')
   assert.doesNotMatch(cells[square('A7')].className, /misplaced/)
   await play.onclick()
@@ -507,7 +573,7 @@ test('Play explains invalid drafts and finishes a win without another submission
     for (const [pos, ch] of game.log.at(-2).fresh) type(pos, ch)
     await play.onclick()
   }
-  assert.equal(status.textContent, 'You won by 1.')
+  assert.equal(status.textContent, 'You won by 2.')
   assert.equal(finishPuzzle.mock.callCount(), 1)
   setup()
   assert.equal(finishPuzzle.mock.callCount(), 1)

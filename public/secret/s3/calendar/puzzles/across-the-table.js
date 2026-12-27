@@ -127,7 +127,17 @@ function restore(progress) {
           !/^[A-Z]$/.test(ch)
         )
           throw Error()
-      commit(game, draft.size ? score(game.board, draft) : pass)
+      const move = draft.size ? score(game.board, draft) : pass
+      // A saved placement can form different crosses after an opening change.
+      // Keep the valid prefix, including words NASPA approved for this game.
+      if (
+        !move ||
+        move.words.some(
+          ({ word }) => !known.has(word) && !progress.approved?.includes(word),
+        )
+      )
+        break
+      commit(game, move)
       if (!finished(game)) commit(game, opponent(game))
     }
     if (!progress.done || hasWon(game)) return game
@@ -145,6 +155,7 @@ export default function acrossTheTable({ progress, changed, finishPuzzle }) {
   let turn = game.log.length
   let slots = progress.slots
   if (
+    (progress.plays?.length ?? 0) !== Math.ceil(turn / 2) ||
     !Array.isArray(slots) ||
     slots.length !== game.racks[0].length ||
     new Set(slots).size !== slots.length ||
@@ -168,6 +179,9 @@ export default function acrossTheTable({ progress, changed, finishPuzzle }) {
     progress.plays = game.log
       .filter((_, i) => i % 2 === 0)
       .map((m) => [...m.fresh])
+    progress.approved = game.log.flatMap((move) =>
+      move.words.map(({ word }) => word).filter((word) => !known.has(word)),
+    )
     progress.slots = slots
     changed()
   }
